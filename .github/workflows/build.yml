@@ -20,7 +20,17 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: KavirSales-Windows-x64-EXE-Localhost
-          path: dist/KavirSales-v2/
+          path: dist/KavirSales-v3/
+          if-no-files-found: error
+      - name: Windows installer
+        run: |
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $compiler)) { choco install innosetup -y }
+          & $compiler src\setup.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KavirSales-Setup
+          path: dist/KavirSales-Setup.exe
           if-no-files-found: error
   android:
     runs-on: ubuntu-latest
@@ -30,9 +40,14 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
       - run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
-          bash android/build.sh
+          gradle -p android assembleRelease
+          mkdir -p dist
+          cp android/build/outputs/apk/release/*.apk dist/KavirSales.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify dist/KavirSales.apk
       - uses: actions/upload-artifact@v4
         with:
           name: KavirSales-Android-APK

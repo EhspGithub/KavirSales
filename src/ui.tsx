@@ -21,7 +21,7 @@ import "@fontsource/vazirmatn/arabic-400.css";
 import "@fontsource/vazirmatn/arabic-700.css";
 import "./ui.css";
 import type { Account } from "./shop";
-import { targetDay } from "./shop";
+import { scheduleStart } from "./shop";
 type Row = Account & {
   phase: string;
   armed: string;
@@ -31,10 +31,21 @@ type Row = Account & {
   lock: string;
   last: string;
   stock: string;
-  minutes: number;
+  start: number;
+  end: number;
+  configured: boolean;
+  hasCode: boolean;
 };
 type Data = { jobs: Row[]; logs: { t: string; name: string; msg: string }[] };
-const empty = { id: "", name: "", model: "", size: "", qty: 2 };
+const empty = {
+  id: "",
+  name: "",
+  model: "",
+  size: "",
+  qty: 0,
+  user: "",
+  code: "",
+};
 const clock = (d: string | number) =>
   new Date(d).toLocaleTimeString("fa-IR", {
     timeZone: "Asia/Tehran",
@@ -67,9 +78,10 @@ const api = desktop ?? {
 function Dashboard() {
   const [data, set] = useState<Data>({ jobs: [], logs: [] }),
     [now, time] = useState(Date.now()),
-    [edit, form] = useState<Account | null>(null),
-    [arm, schedule] = useState<Row | null>(null),
-    [minutes, duration] = useState(5),
+    [edit, form] = useState<typeof empty | null>(null),
+    [arm, schedule] = useState<Row[] | null>(null),
+    [minutes, duration] = useState(15),
+    [startTime, choose] = useState(""),
     [error, warn] = useState("");
   const update = async () => {
     const result = await api.call("state");
@@ -121,9 +133,24 @@ function Dashboard() {
       <section className="intro">
         <div>
           <h1>پایش سفارش‌ها</h1>
-          <p>عرضه روزانه ساعت ۸ صبح به وقت تهران • پرداخت با شماست.</p>
+          <p>ورود و انتخاب خودکار تایر • پرداخت دستی</p>
         </div>
         <div className="actions">
+          <button
+            disabled={
+              !jobs.some((j) => j.configured && !j.armed && !j.busy && !j.lock)
+            }
+            onClick={() =>
+              schedule(
+                jobs.filter(
+                  (j) => j.configured && !j.armed && !j.busy && !j.lock,
+                ),
+              )
+            }
+          >
+            <Play />
+            شروع گروهی
+          </button>
           <button disabled={!count} onClick={() => run("stopAll")}>
             <Square /> توقف همه
           </button>
@@ -164,7 +191,10 @@ function Dashboard() {
           <div className="empty">
             <Disc3 size={48} />
             <h2>اولین سفارش را تعریف کنید</h2>
-            <p>برای هر حساب، نام دلخواه، طرح گل و سایز تایر را ثبت کنید.</p>
+            <p>
+              برای هر حساب، نام و نام خانوادگی، کد ملی، کد روزانه، طرح گل و سایز
+              تایر را ثبت کنید.
+            </p>
             <button onClick={() => form(empty)}>
               <Plus />
               افزودن حساب
@@ -187,7 +217,8 @@ function Dashboard() {
                 <div>
                   <b dir="ltr">{j.model}</b>
                   <small>
-                    <bdi dir="ltr">{j.size}</bdi> • {fa(j.qty)} حلقه
+                    <bdi dir="ltr">{j.size}</bdi> •{" "}
+                    {j.qty ? fa(j.qty) + " حلقه" : "تعداد سایت"}
                   </small>
                 </div>
                 <div>
@@ -199,13 +230,16 @@ function Dashboard() {
                 <div>
                   <b className={j.armed ? "green" : ""}>
                     {j.armed
-                      ? "فعال تا " +
-                        fa(Math.floor((480 + j.minutes) / 60)) +
-                        ":" +
-                        fa(j.minutes % 60).padStart(2, "۰")
+                      ? now < j.start
+                        ? "شروع " + clock(j.start)
+                        : "تا " + clock(j.end)
                       : j.lock
                         ? "قفل سبد"
-                        : "غیرفعال"}
+                        : !j.configured
+                          ? "تکمیل مشخصات"
+                          : j.hasCode
+                            ? "کد آماده است"
+                            : "غیرفعال"}
                   </b>
                   <small>{j.lock || j.phase}</small>
                 </div>
@@ -245,14 +279,14 @@ function Dashboard() {
                 ) : (
                   <button
                     className="primary"
-                    disabled={!j.online || j.busy}
+                    disabled={!j.configured || j.busy}
                     onClick={() => {
                       warn("");
-                      schedule(j);
+                      schedule([j]);
                     }}
                   >
                     <Play />
-                    فعال‌سازی
+                    شروع
                   </button>
                 )}
                 <span />
@@ -261,7 +295,7 @@ function Dashboard() {
                   disabled={!!j.armed || j.busy || !!j.lock}
                   onClick={() => {
                     warn("");
-                    form(j);
+                    form({ ...j, user: "", code: "" });
                   }}
                 >
                   <Pencil />
@@ -283,8 +317,8 @@ function Dashboard() {
         )}
       </article>
       <p className="tip">
-        در هر مرورگر، با حساب همان سفارش وارد شوید و «خرید» را بزنید. صفحه
-        انتخاب محصول و برنامه باید باز بمانند.
+        با شروع، مرورگر هر حساب خودکار باز می‌شود. در صورت درخواست تأیید دستی،
+        همان پنجره را بررسی کنید.
       </p>
       <article className="logs">
         <h2>
@@ -314,15 +348,17 @@ function Dashboard() {
             onSubmit={(e) => {
               e.preventDefault();
               if (edit) run("save", edit);
-              else run("arm", { id: arm?.id, minutes, allowed: true });
+              else
+                run("arm", {
+                  ids: arm?.map((j) => j.id),
+                  time: startTime,
+                  minutes,
+                  allowed: true,
+                });
             }}
           >
             <h2>
-              {edit
-                ? edit.id
-                  ? "ویرایش سفارش"
-                  : "حساب جدید"
-                : "تأیید پایش ساعت ۸"}
+              {edit ? (edit.id ? "ویرایش سفارش" : "حساب جدید") : "شروع پایش"}
               <button type="button" onClick={close}>
                 <X />
               </button>
@@ -330,18 +366,38 @@ function Dashboard() {
             {edit ? (
               <>
                 {[
-                  ["name", "نام دلخواه حساب", "مثلاً حساب اول"],
+                  ["name", "نام و نام خانوادگی", "مثلاً حساب اول"],
+                  [
+                    "user",
+                    "نام کاربری • کد ملی",
+                    edit.id ? "خالی برای حفظ شناسه قبلی" : "کد ملی ده رقمی",
+                  ],
+                  [
+                    "code",
+                    "کد ورود روزانه",
+                    "در صورت داشتن نشست معتبر اختیاری است",
+                  ],
                   ["model", "کد طرح گل یا نام کامل مدل", "KB77"],
                   ["size", "سایز دقیق تایر", "205/60R15"],
                 ].map(([key, title, placeholder]) => (
                   <label key={key}>
                     {title}
                     <input
-                      required
-                      maxLength={key === "name" ? 40 : 70}
+                      required={key !== "code" && (key !== "user" || !edit.id)}
+                      autoComplete="off"
+                      type={key === "code" ? "password" : "text"}
+                      maxLength={
+                        key === "user"
+                          ? 10
+                          : key === "code"
+                            ? 128
+                            : key === "name"
+                              ? 40
+                              : 70
+                      }
                       dir={key === "name" ? "rtl" : "ltr"}
                       placeholder={placeholder}
-                      value={edit[key as keyof Account]}
+                      value={edit[key as keyof typeof empty]}
                       onChange={(e) => form({ ...edit, [key]: e.target.value })}
                     />
                   </label>
@@ -352,6 +408,7 @@ function Dashboard() {
                     value={edit.qty}
                     onChange={(e) => form({ ...edit, qty: +e.target.value })}
                   >
+                    <option value="0">پیش‌فرض فروشگاه</option>
                     {[1, 2, 3, 4].map((n) => (
                       <option key={n} value={n}>
                         {fa(n)} حلقه
@@ -360,30 +417,46 @@ function Dashboard() {
                   </select>
                 </label>
                 <p>
-                  ورود در Chrome انجام می‌شود. رمز عبور در برنامه ذخیره نمی‌شود.
+                  کد روزانه فقط در حافظه برنامه تا زمان استفاده نگهداری می‌شود.
+                  کد ملی و نشست روی ویندوز رمزگذاری می‌شوند.
                 </p>
               </>
             ) : (
               <>
-                <p>
-                  {arm?.name} •{" "}
-                  <bdi>
-                    {arm?.model} · {arm?.size}
-                  </bdi>
-                </p>
+                {arm?.map((j) => (
+                  <p key={j.id}>
+                    {j.name} •{" "}
+                    <bdi>
+                      {j.model} · {j.size}
+                    </bdi>{" "}
+                    • {j.hasCode ? "کد آماده" : "نشست قبلی یا ورود دستی"}
+                  </p>
+                ))}
+                <label>
+                  زمان شروع به وقت تهران • خالی برای همین حالا
+                  <input
+                    type="time"
+                    value={startTime}
+                    onChange={(e) => choose(e.target.value)}
+                  />
+                </label>
+                {startTime && (
+                  <button type="button" onClick={() => choose("")}>
+                    شروع فوری
+                  </button>
+                )}
                 <b>
-                  یک نوبت در تاریخ{" "}
-                  {new Date(
-                    targetDay(new Date(now), minutes) + "T08:00:00+03:30",
-                  ).toLocaleDateString("fa-IR", { timeZone: "Asia/Tehran" })}
-                  ، از ساعت ۸
+                  {new Date(scheduleStart(now, startTime)).toLocaleString(
+                    "fa-IR",
+                    { timeZone: "Asia/Tehran" },
+                  )}
                 </b>
                 <label>
-                  طول پایش از ساعت ۸ (دقیقه)
+                  مدت پایش (دقیقه)
                   <input
                     type="number"
                     min="1"
-                    max="60"
+                    max="1440"
                     required
                     value={minutes}
                     onChange={(e) => duration(+e.target.value)}
@@ -391,14 +464,12 @@ function Dashboard() {
                 </label>
                 <p>
                   در بازه فعال، با اولین تطبیق یک بار به سبد اضافه می‌شود. تعداد
-                  را سایت تعیین می‌کند. تعداد مورد انتظار شما {fa(arm!.qty)}{" "}
-                  حلقه است. پیش از پرداخت سبد را بررسی کنید.
+                  را سایت تعیین می‌کند. پیش از پرداخت سبد را بررسی کنید.
                 </p>
                 <label className="agree">
                   <input type="checkbox" required />
-                  حساب بازشده را بررسی کرده‌ام و اجازه پایش و افزودن خودکار در
-                  چارچوب شرایط فروشگاه را دارم. نشست رمزگذاری‌شده روی این دستگاه
-                  ذخیره شود.
+                  برای این حساب‌ها اجازه پایش و افزودن خودکار در چارچوب شرایط
+                  فروشگاه را دارم. نشست رمزگذاری‌شده روی این دستگاه ذخیره شود.
                 </label>
               </>
             )}

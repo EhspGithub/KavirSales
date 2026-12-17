@@ -9,3 +9,9 @@ out/
 *.sqlite*
 *.har
 profiles/
+android/.gradle/
+android/build/
+android/generated/
+android/local.properties
+*.jks
+*.p12

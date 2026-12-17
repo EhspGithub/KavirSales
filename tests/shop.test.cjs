@@ -2,9 +2,9 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright-core");
 const {
-  targetDay,
+  scheduleStart,
   matches,
-  inWindow,
+
   timeAt,
   inspect,
   refresh,
@@ -21,15 +21,12 @@ test("exact model, Persian digits and size", () => {
 });
 test("Tehran opening, end and overnight", () => {
   const at = (t) => new Date("2026-12-17T" + t + "+03:30");
-  for (const [t, expected] of [
-    ["07:59:59", false],
-    ["08:00:00", true],
-    ["08:04:59", true],
-    ["08:05:00", false],
-  ])
-    assert.equal(inWindow(timeAt(at(t)).sec, 5), expected);
-  assert.equal(targetDay(at("16:00:00"), 5), "2026-12-18");
-  assert.equal(targetDay(at("07:59:00"), 5), "2026-12-17");
+  const now = +at("12:31:50");
+  assert.equal(scheduleStart(now, ""), now);
+  assert.equal(scheduleStart(now, "12:31"), now);
+  assert.equal(scheduleStart(now, "12:35"), +at("12:35:00"));
+  assert.equal(scheduleStart(now, "00:01"), +at("00:01:00") + 86400000);
+  assert.throws(() => scheduleStart(now, "25:00"));
 });
 test("offline Chrome simulation: cooldown, exact card, handoff and duplicates", async () => {
   const b = await chromium.launch({ channel: "chrome" });

@@ -243,3 +243,20 @@ aside,
 aside {
   margin-bottom: 10px;
 }
+form {
+  max-height: 94vh;
+  overflow: auto;
+  width: min(470px, 94vw);
+}
+form label {
+  margin: 8px 0;
+}
+.actions {
+  flex-wrap: wrap;
+}
+form input {
+  min-width: 0;
+}
+form p {
+  overflow-wrap: anywhere;
+}

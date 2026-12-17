@@ -1,0 +1,25 @@
+plugins { id 'com.android.application' version '8.7.3' }
+android {
+ namespace 'ir.kavirsales'
+ compileSdk 35
+ defaultConfig {
+  applicationId 'ir.kavirsales'
+  minSdk 28
+  targetSdk 35
+  versionCode 3
+  versionName '0.3'
+ }
+ sourceSets.main {
+   manifest.srcFile 'AndroidManifest.xml'
+   java.srcDirs=['java']
+   assets.srcDirs=['assets','generated']
+ }
+ buildTypes.release { signingConfig signingConfigs.debug }
+}
+dependencies { implementation 'androidx.webkit:webkit:1.12.1' }
+tasks.register('loginAsset',Copy) {
+ from('../src/login.js')
+ into('generated')
+ filter { line -> line.replace('module.exports = ', '') }
+}
+preBuild.dependsOn loginAsset

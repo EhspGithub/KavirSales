@@ -38,14 +38,14 @@ export function timeAt(now: Date) {
     sec: Number(t.hour) * 3600 + Number(t.minute) * 60 + Number(t.second),
   };
 }
-export function inWindow(sec: number, minutes: number) {
-  return sec >= 28800 && sec < 28800 + minutes * 60;
-}
-export function targetDay(date: Date, minutes: number) {
-  const t = timeAt(date);
-  return t.sec >= 28800 + minutes * 60
-    ? timeAt(new Date(date.getTime() + 86400000)).day
-    : t.day;
+export function scheduleStart(now: number, time: string) {
+  if (!time) return now;
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) throw Error("input");
+  const t = timeAt(new Date(now));
+  const [h, m] = time.split(":").map(Number);
+  const delta = h * 3600 + m * 60 - t.sec;
+  if (delta <= 0 && delta > -60) return now;
+  return now - (now % 1000) + (delta < 0 ? 86400 + delta : delta) * 1000;
 }
 export function at(p: Page, url: string) {
   return p.url().split(/[?#]/)[0].replace(/\/$/, "") === url;

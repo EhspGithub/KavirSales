@@ -1,3 +1,4 @@
+import { preparePage } from "./access";
 import { serve } from "./web";
 import { shell, dialog } from "electron";
 import {
@@ -26,9 +27,7 @@ import {
   refreshButton,
   add,
   normalize,
-  timeAt,
-  inWindow,
-  targetDay,
+  scheduleStart,
   type Account,
 } from "./shop";
 
@@ -41,7 +40,10 @@ type Job = Account & {
   busy: boolean;
   page?: Page;
   opening?: boolean;
-  minutes: number;
+  start: number;
+  end: number;
+  ready: boolean;
+  configured: boolean;
   next: number;
   gate?: "closed" | "unknown";
 
@@ -52,6 +54,13 @@ let db: DatabaseSync,
   browser: Promise<Browser> | undefined,
   block: number | undefined;
 const jobs = new Map<string, Job>();
+const codes = new Map<string, string>();
+function userFor(j: Job) {
+  const row = db.prepare("SELECT login FROM accounts WHERE id=?").get(j.id);
+  return row?.login
+    ? safeStorage.decryptString(Buffer.from(row.login as Uint8Array))
+    : "";
+}
 let nextRequest = 0;
 function log(j: Job, msg: string, notify = false) {
   j.phase = msg;
@@ -115,13 +124,19 @@ async function open(j: Job) {
       void context?.close().catch(() => {});
     });
     p.on("framenavigated", (frame) => {
-      if (frame === p.mainFrame() && j.armed && !at(p, listing) && !j.lock) {
+      if (
+        frame === p.mainFrame() &&
+        j.armed &&
+        j.ready &&
+        !at(p, listing) &&
+        !j.lock
+      ) {
         j.run++;
         j.armed = "";
         log(j, "پایش متوقف شد، صفحه انتخاب محصول را باز کنید", true);
       }
     });
-    await p.goto(storageState ? listing : origin + "/esale", {
+    await p.goto(storageState ? listing : origin + "/esale/login", {
       waitUntil: "domcontentloaded",
       timeout: 30000,
     });
@@ -143,7 +158,7 @@ function checkInput(x: any): Account {
     !model ||
     model.length > 70 ||
     !/^\d{3}\/\d{2}R\d{2}$/.test(size) ||
-    ![1, 2, 3, 4].includes(x.qty)
+    ![0, 1, 2, 3, 4].includes(x.qty)
   )
     throw Error("input");
   if ([...jobs.values()].some((j) => j.name === name && j.id !== x.id))
@@ -159,7 +174,10 @@ function init(a: Account, lock = ""): Job {
     lock,
     armed: "",
     busy: false,
-    minutes: 5,
+    ready: false,
+    start: 0,
+    end: 0,
+    configured: false,
     next: 0,
     run: 0,
   };
@@ -173,6 +191,7 @@ async function command(action: string, x: any) {
     return {
       jobs: Array.from(jobs.values(), ({ page, ...j }) => ({
         ...j,
+        hasCode: codes.has(j.id),
         online: !!page && at(page, listing),
         opened: !!page,
       })),
@@ -187,10 +206,40 @@ async function command(action: string, x: any) {
           msg: row.msg,
         })),
     };
+  if (action === "arm") {
+    const start = scheduleStart(Date.now(), x.time || "");
+    if (
+      !Number.isInteger(x.minutes) ||
+      x.minutes < 1 ||
+      x.minutes > 1440 ||
+      !x.allowed
+    )
+      throw Error("input");
+    const selected = [...jobs.values()].filter((j) => x.ids?.includes(j.id));
+    if (
+      !selected.length ||
+      selected.some(
+        (j) => !j.configured || j.armed || j.busy || j.opening || j.lock,
+      )
+    )
+      throw Error("busy");
+    for (const job of selected) {
+      job.start = start;
+      job.end = start + x.minutes * 60000;
+      job.run++;
+      job.ready = false;
+      job.armed = new Date(start).toISOString();
+      job.next = 0;
+      log(job, "در صف آماده‌سازی مرورگر");
+    }
+    tick();
+    return;
+  }
   const j = jobs.get(x.id);
   if (action === "stopAll" || action === "stop") {
     for (const item of jobs.values())
       if ((action === "stopAll" || item === j) && item.armed) {
+        codes.delete(item.id);
         item.run++;
         item.armed = "";
         log(
@@ -205,16 +254,46 @@ async function command(action: string, x: any) {
   if (action === "save") {
     if ((x.id && !j) || j?.lock) throw Error("locked");
     const a = checkInput(x);
+    const old = j ? userFor(j) : "";
+    const user = normalize(x.user || "") || old;
+    if (!/^\d{10}$/.test(user) || !safeStorage.isEncryptionAvailable())
+      throw Error("input");
+    if (
+      [...jobs.values()].some((other) => other !== j && userFor(other) === user)
+    )
+      throw Error("duplicate");
+    const code = String(x.code || "")
+      .trim()
+      .replace(/[۰-۹]/g, (c) => String(c.charCodeAt(0) - 1776))
+      .replace(/[٠-٩]/g, (c) => String(c.charCodeAt(0) - 1632));
+    if (code.length > 128) throw Error("input");
+    if (j && old !== user && j.page) {
+      const p = j.page;
+      j.page = undefined;
+      void p
+        .context()
+        .close()
+        .catch(() => {});
+    }
     db.prepare(
-      "INSERT INTO accounts(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
-    ).run(a.id, JSON.stringify(a));
+      "INSERT INTO accounts(id,data,login) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,login=excluded.login,session=CASE WHEN ?=1 THEN NULL ELSE accounts.session END",
+    ).run(
+      a.id,
+      JSON.stringify(a),
+      safeStorage.encryptString(user),
+      old !== user ? 1 : 0,
+    );
+    if (old !== user) codes.delete(a.id);
+    if (code) codes.set(a.id, code);
     const item = j ? Object.assign(j, a, { stock: "—", last: "" }) : init(a);
+    item.configured = true;
     jobs.set(a.id, item);
     log(item, "سفارش ذخیره شد");
     return;
   }
   if (!j) throw Error("missing");
   if (action === "delete") {
+    codes.delete(j.id);
     jobs.delete(j.id);
     db.prepare("DELETE FROM accounts WHERE id=?").run(j.id);
     const p = j.page;
@@ -227,48 +306,87 @@ async function command(action: string, x: any) {
     log(j, "قفل با تأیید کاربر برداشته شد");
     return;
   }
-  if (action === "arm" || action === "check") {
-    const p = j.page;
-    if (!p || !at(p, listing) || j.lock) throw Error("listing");
-    j.busy = true;
-    try {
-      const result = await inspect(p, j);
-      j.last = new Date().toISOString();
-      j.stock = result.status;
-      if (action === "check") {
-        log(j, "بررسی صفحه • " + result.title + " • " + result.status);
-        return;
-      }
-      if (
-        !Number.isInteger(x.minutes) ||
-        x.minutes < 1 ||
-        x.minutes > 60 ||
-        !x.allowed
-      )
-        throw Error("input");
-      const day = targetDay(new Date(), x.minutes);
-      if (result.status === "نامشخص" || !(await refreshButton(p).isVisible()))
-        throw Error("match");
-      saveSession(j, await p.context().storageState());
-      if (p.isClosed() || !at(p, listing)) throw Error("listing");
-      j.minutes = x.minutes;
-      j.armed = day;
-      j.next = 0;
-      j.run++;
-      log(j, "آماده پایش • " + result.title + " • " + day);
-    } finally {
-      j.busy = false;
-    }
+  if (action === "check" && j.page) {
+    const result = await inspect(j.page, j);
+    j.last = new Date().toISOString();
+    j.stock = result.status;
+    log(j, "بررسی صفحه • " + result.title + " • " + result.status);
   }
 }
 function active(j: Job, run: number) {
-  const now = timeAt(new Date());
   return (
     j.run === run &&
-    j.armed === now.day &&
-    inWindow(now.sec, j.minutes) &&
+    !!j.armed &&
+    Date.now() >= j.start &&
+    Date.now() < j.end &&
     !j.lock
   );
+}
+async function prepare(j: Job) {
+  const run = j.run;
+  const valid = () => run === j.run && !!j.armed && Date.now() < j.end;
+  j.busy = true;
+  try {
+    log(j, "در حال ورود به حساب");
+    if (!j.page) await open(j);
+    const p = j.page;
+    if (!valid()) return;
+    if (!p) throw Error("open");
+    if (
+      !at(p, listing) &&
+      !at(p, origin + "/esale/login") &&
+      !at(p, origin + "/esale/verification") &&
+      !at(p, origin + "/esale/profile")
+    ) {
+      if (at(p, origin + "/esale/payment")) throw Error("basket");
+      await p.goto(origin + "/esale/login", { waitUntil: "domcontentloaded" });
+    }
+    const user = userFor(j);
+    if (
+      !(await preparePage(
+        p,
+        user,
+        () => {
+          const code = codes.get(j.id) || "";
+          codes.delete(j.id);
+          return code;
+        },
+        valid,
+        (msg) => log(j, msg, true),
+      ))
+    )
+      return;
+    const result = await inspect(p, j);
+    if (result.status === "نامشخص" || !(await refreshButton(p).isVisible()))
+      throw Error("match");
+    const session = await p.context().storageState();
+    if (!valid() || !at(p, listing)) return;
+    saveSession(j, session);
+    j.ready = true;
+    j.stock = result.status;
+    j.last = new Date().toISOString();
+    log(j, "تطبیق شد • " + result.title);
+  } catch (e) {
+    if (valid()) {
+      j.armed = "";
+      const errors: Record<string, string> = {
+        wrong: "کد ملی صفحه با سفارش متفاوت است",
+        identity: "هویت حساب در صفحه خرید قابل بررسی نیست",
+        basket: "سبد قبلاً انتخاب شده است",
+        match: "مدل و سایز یکتا پیدا نشد",
+        open: "Chrome یا اتصال را بررسی کنید",
+      };
+      log(
+        j,
+        errors[(e as Error).message] ||
+          "آماده‌سازی ناموفق بود، صفحه را بررسی کنید",
+        true,
+      );
+    }
+  } finally {
+    codes.delete(j.id);
+    j.busy = false;
+  }
 }
 async function monitor(j: Job) {
   const p = j.page,
@@ -347,15 +465,12 @@ async function monitor(j: Job) {
   }
 }
 function tick() {
-  const t = Date.now(),
-    now = timeAt(new Date(t));
+  const t = Date.now();
   let armed = false;
   for (const j of jobs.values()) {
     if (!j.armed) continue;
-    if (
-      j.armed < now.day ||
-      (j.armed === now.day && now.sec >= 28800 + j.minutes * 60)
-    ) {
+    if (t >= j.end) {
+      codes.delete(j.id);
       j.armed = "";
       j.run++;
       log(j, "پایان بازه پایش", true);
@@ -363,9 +478,10 @@ function tick() {
     }
     armed = true;
   }
-  if (now.sec >= 28800) {
-    for (const j of [...jobs.values()].sort((a, b) => a.next - b.next))
-      if (!j.busy && j.armed === now.day) void monitor(j);
+  for (const j of [...jobs.values()].sort((a, b) => a.next - b.next)) {
+    if (j.busy || !j.armed) continue;
+    if (!j.ready && t >= j.start - 120000) void prepare(j);
+    else if (j.ready && active(j, j.run)) void monitor(j);
   }
   if (armed && block === undefined)
     block = powerSaveBlocker.start("prevent-app-suspension");
@@ -382,11 +498,18 @@ else
     db.exec(
       "PRAGMA foreign_keys=ON;PRAGMA secure_delete=ON;CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,data TEXT,session BLOB,result TEXT DEFAULT '');CREATE TABLE IF NOT EXISTS events(t TEXT,id TEXT REFERENCES accounts(id) ON DELETE CASCADE,msg TEXT)",
     );
+    if (
+      !db
+        .prepare("PRAGMA table_info(accounts)")
+        .all()
+        .some((r) => r.name === "login")
+    )
+      db.exec("ALTER TABLE accounts ADD COLUMN login BLOB");
     for (const row of db.prepare("SELECT * FROM accounts").all())
-      jobs.set(
-        String(row.id),
-        init(JSON.parse(String(row.data)), String(row.result)),
-      );
+      jobs.set(String(row.id), {
+        ...init(JSON.parse(String(row.data)), String(row.result)),
+        configured: !!row.login,
+      });
     win = new BrowserWindow({
       width: 1210,
       height: 840,
@@ -408,8 +531,8 @@ else
       } catch (e) {
         const msg: Record<string, string> = {
           late: "بازه امروز گذشته است. فردا قبل از ۸ فعال کنید.",
-          duplicate: "نام حساب تکراری است.",
-          input: "نام، مدل و سایز استاندارد را وارد کنید.",
+          duplicate: "نام یا کد ملی تکراری است.",
+          input: "نام، کد ملی ده رقمی، مدل و سایز استاندارد را وارد کنید.",
           match: "یک محصول یکتا پیدا نشد. طرح گل و سایز را بررسی کنید.",
           listing: "ابتدا وارد حساب شوید و صفحه خرید را باز کنید.",
           locked: "ابتدا نتیجه سبد را بررسی کنید.",
