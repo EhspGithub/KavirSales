@@ -16,7 +16,8 @@ export function matches(title: string, size: string, choice: Choice) {
   const code = normalize(choice.model);
   return (
     normalize(size) === normalize(choice.size) &&
-    (normalize(title) === code ||
+    (!code ||
+      normalize(title) === code ||
       (/^KB\d+[A-Z]?$/.test(code) &&
         normalize(title.split(/\s+/).at(-1) || "") === code))
   );
@@ -67,18 +68,30 @@ export async function inspect(p: Page, choice: Choice) {
           /[0-9۰-۹٠-٩]{3}\s*\/\s*[0-9۰-۹٠-٩]{2}\s*R\s*[0-9۰-۹٠-٩]{2}/i,
         )?.[0] || "",
       text: (card as HTMLElement).innerText,
+      available: [...card.querySelectorAll("button,[role=button]")].some(
+        (b) =>
+          /^(افزودن به سبد خرید|خرید)$/.test(
+            (
+              b.getAttribute("aria-label") || (b as HTMLElement).innerText
+            ).trim(),
+          ) &&
+          !b.matches(":disabled,[aria-disabled=true]") &&
+          b.getClientRects().length > 0,
+      ),
     })),
   );
   const found = data.filter((d) => matches(d.title, d.size, choice));
-  if (found.length !== 1) throw Error("match");
-  const { title, size, text } = found[0];
+  if (!found.length || (choice.model && found.length !== 1))
+    throw Error("match");
+  const { title, size, text } =
+    found.find((c) => c.available && !/ناموجود|اتمام موجودی/.test(c.text)) ||
+    found[0];
   const card = articles
     .filter({ has: p.getByRole("heading", { name: title, exact: true }) })
     .filter({ hasText: size });
   if ((await card.count()) !== 1) throw Error("match");
   const button = card.getByRole("button", {
-    name: "افزودن به سبد خرید",
-    exact: true,
+    name: /^(افزودن به سبد خرید|خرید)$/,
   });
   const enabled =
     (await button.isVisible()) && (await button.isEnabled({ timeout: 800 }));
@@ -119,22 +132,34 @@ export async function refresh(p: Page) {
   );
   return payload.updated_at;
 }
-export async function add(p: Page, button: Locator, choice: Choice) {
+const cartStep: (
+  x: Choice & { qty: number; previous: number },
+) => string = require("./cart.js");
+export async function adjust(p: Page, choice: Choice, qty: number) {
+  let previous = 0;
+  const until = Date.now() + 6500;
+  while (Date.now() < until && at(p, checkout)) {
+    const result = await p.evaluate(cartStep, {
+      model: choice.model,
+      size: choice.size,
+      qty,
+      previous,
+    });
+    if (result === "verify" || result === "outside") throw Error("verify");
+    if (result.startsWith("step")) previous = Number(result.slice(4));
+    else if (result.startsWith("done") || result.startsWith("limit"))
+      return Number(result.replace(/\D/g, ""));
+    else if (result === "unknown") return null;
+    await p.waitForTimeout(180);
+  }
+  return null;
+}
+export async function add(p: Page, button: Locator, choice: Choice, qty = 0) {
   if (!at(p, listing)) throw Error("listing");
   await button.click({ timeout: 2500 });
   await p.waitForURL(checkout + "**", { timeout: 12000 });
   if (!at(p, checkout)) throw Error("checkout");
   const basket = p.getByText("سبد خرید", { exact: true });
   await basket.waitFor({ timeout: 4000 });
-  const headings = await p.getByRole("heading").allTextContents();
-  const sizes =
-    (await p.locator("body").innerText()).match(/\d{3}\/\d{2}R\d{2}/gi) || [];
-  if (sizes.length !== 1 || !headings.some((h) => matches(h, sizes[0], choice)))
-    throw Error("verify");
-  const quantity = await p
-    .getByRole("group", { name: "تعداد تایر" })
-    .getByRole("status")
-    .innerText({ timeout: 1500 })
-    .catch(() => "");
-  return Number(normalize(quantity)) || null;
+  return adjust(p, choice, qty);
 }

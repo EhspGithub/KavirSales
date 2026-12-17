@@ -15,3 +15,6 @@ android/generated/
 android/local.properties
 *.jks
 *.p12
+*.xlsx
+!KavirSales-template.xlsx
+*.inspect.ndjson

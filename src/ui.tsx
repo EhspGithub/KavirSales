@@ -1,3 +1,4 @@
+import { readOrders } from "./excel";
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -36,7 +37,11 @@ type Row = Account & {
   configured: boolean;
   hasCode: boolean;
 };
-type Data = { jobs: Row[]; logs: { t: string; name: string; msg: string }[] };
+type Data = {
+  total?: number;
+  jobs: Row[];
+  logs: { t: string; name: string; msg: string }[];
+};
 const empty = {
   id: "",
   name: "",
@@ -84,8 +89,12 @@ function Dashboard() {
     [startTime, choose] = useState(""),
     [error, warn] = useState("");
   const [disconnected, setDisconnected] = useState(false);
+  const [page, go] = useState(0),
+    [importing, setImporting] = useState(false),
+    [report, setReport] = useState("");
+  const pages = Math.max(1, Math.ceil((data.total || 0) / 8));
   const update = async () => {
-    const result = await api.call("state");
+    const result = await api.call("state", { page });
     setDisconnected(!desktop && !result?.jobs);
     if (result?.jobs) set(result);
     else if (result?.error) warn(result.error);
@@ -95,7 +104,49 @@ function Dashboard() {
     update();
     const id = setInterval(update, 700);
     return () => clearInterval(id);
-  }, []);
+  }, [page]);
+  useEffect(() => {
+    if (page >= pages) go(pages - 1);
+  }, [page, pages]);
+  async function upload(file: File) {
+    setImporting(true);
+    warn("");
+    setReport("");
+    try {
+      const items = await readOrders(file);
+      const valid = items.filter((i) => !i.invalid).length;
+      if (
+        valid &&
+        !confirm(
+          "ایجاد " +
+            fa(valid) +
+            " حساب از فایل؟ حساب تکراری تغییر نمی‌کند. کد ورود در فایل اکسل قابل خواندن است. فایل را امن نگه دارید.",
+        )
+      )
+        return;
+      const errors: string[] = [];
+      let created = 0;
+      for (const item of items) {
+        const result = item.invalid
+          ? { error: "مشخصات نامعتبر یا دارای فرمول" }
+          : await api.call("save", item.data);
+        if (result?.error)
+          errors.push("ردیف " + item.row + " • " + result.error);
+        else created++;
+      }
+      setReport(fa(created) + " حساب ایجاد شد. " + errors.join(" / "));
+      go(0);
+      await update();
+    } catch (e) {
+      warn(
+        (e as Error).message?.match(/[آ-ی]/)
+          ? (e as Error).message
+          : "فایل اکسل قابل خواندن نیست. قالب را بررسی کنید.",
+      );
+    } finally {
+      setImporting(false);
+    }
+  }
   async function run(action: string, input: any = {}) {
     warn("");
     const result = await api.call(action, input);
@@ -187,6 +238,23 @@ function Dashboard() {
             <Play />
             شروع گروهی
           </button>
+          <button
+            disabled={importing}
+            onClick={() => document.getElementById("sheet")?.click()}
+          >
+            {importing ? "در حال ورود…" : "ورود از اکسل"}
+          </button>
+          <input
+            hidden
+            id="sheet"
+            type="file"
+            accept=".xlsx"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = "";
+              if (f) void upload(f);
+            }}
+          />
           <button disabled={!count} onClick={() => run("stopAll")}>
             <Square /> توقف همه
           </button>
@@ -202,6 +270,11 @@ function Dashboard() {
           </button>
         </div>
       </section>
+      {report && (
+        <aside className="report" onClick={() => setReport("")}>
+          {report} ×
+        </aside>
+      )}
       <div className="stats">
         {[
           [Users, "کل حساب‌ها", jobs.length],
@@ -251,7 +324,7 @@ function Dashboard() {
                   </small>
                 </div>
                 <div>
-                  <b dir="ltr">{j.model}</b>
+                  <b dir="ltr">{j.model || "اولین مدل موجود"}</b>
                   <small>
                     <bdi dir="ltr">{j.size}</bdi> •{" "}
                     {j.qty ? fa(j.qty) + " حلقه" : "تعداد سایت"}
@@ -361,6 +434,15 @@ function Dashboard() {
           <History />
           گزارش فعالیت
         </h2>
+        <nav className="pager">
+          <button disabled={!page} onClick={() => go(page - 1)}>
+            قبلی
+          </button>
+          صفحه {fa(page + 1)} از {fa(pages)}
+          <button disabled={page + 1 >= pages} onClick={() => go(page + 1)}>
+            بعدی
+          </button>
+        </nav>
         {logs.length ? (
           logs.map((l, i) => (
             <div key={i}>
@@ -413,13 +495,21 @@ function Dashboard() {
                     "کد ورود روزانه",
                     "در صورت داشتن نشست معتبر اختیاری است",
                   ],
-                  ["model", "کد طرح گل یا نام کامل مدل", "KB77"],
+                  [
+                    "model",
+                    "مدل اختیاری • خالی برای اولین مدل موجود در این سایز",
+                    "KB77",
+                  ],
                   ["size", "سایز دقیق تایر", "205/60R15"],
                 ].map(([key, title, placeholder]) => (
                   <label key={key}>
                     {title}
                     <input
-                      required={key !== "code" && (key !== "user" || !edit.id)}
+                      required={
+                        key !== "model" &&
+                        key !== "code" &&
+                        (key !== "user" || !edit.id)
+                      }
                       autoComplete="off"
                       type={key === "code" ? "password" : "text"}
                       maxLength={
@@ -439,7 +529,7 @@ function Dashboard() {
                   </label>
                 ))}
                 <label>
-                  تعداد مورد انتظار در سبد
+                  تعداد در سبد • در محدوده مجاز سایت
                   <select
                     value={edit.qty}
                     onChange={(e) => form({ ...edit, qty: +e.target.value })}
@@ -463,7 +553,7 @@ function Dashboard() {
                   <p key={j.id}>
                     {j.name} •{" "}
                     <bdi>
-                      {j.model} · {j.size}
+                      {j.model || "اولین مدل موجود"} · {j.size}
                     </bdi>{" "}
                     • {j.hasCode ? "کد آماده" : "نشست قبلی یا ورود دستی"}
                   </p>
@@ -499,8 +589,8 @@ function Dashboard() {
                   />
                 </label>
                 <p>
-                  در بازه فعال، با اولین تطبیق یک بار به سبد اضافه می‌شود. تعداد
-                  را سایت تعیین می‌کند. پیش از پرداخت سبد را بررسی کنید.
+                  ورود از دو دقیقه قبل آغاز می‌شود. پس از افزودن به سبد، تعداد
+                  درخواستی در صورت امکان تنظیم می‌شود. ادامه و پرداخت با شماست.
                 </p>
                 <button
                   type="button"
@@ -521,8 +611,9 @@ function Dashboard() {
                 </button>
                 <label className="agree">
                   <input type="checkbox" required />
-                  برای این حساب‌ها اجازه پایش و افزودن خودکار در چارچوب شرایط
-                  فروشگاه را دارم. نشست رمزگذاری‌شده روی این دستگاه ذخیره شود.
+                  اجازه پایش و افزودن به سبد برای این حساب‌ها را طبق شرایط
+                  فروشگاه دارم و با ذخیره رمزگذاری‌شده نشست ورود روی این دستگاه
+                  موافقم.
                 </label>
               </>
             )}

@@ -156,14 +156,12 @@ function checkInput(x: any): Account {
   if (
     !name ||
     name.length > 40 ||
-    !model ||
     model.length > 70 ||
     !/^\d{3}\/\d{2}R\d{2}$/.test(size) ||
     ![0, 1, 2, 3, 4].includes(x.qty)
   )
     throw Error("input");
-  if ([...jobs.values()].some((j) => j.name === name && j.id !== x.id))
-    throw Error("duplicate");
+
   return { name, model, size, qty: x.qty, id: x.id || randomUUID() };
 }
 function init(a: Account, lock = ""): Job {
@@ -196,11 +194,12 @@ async function command(action: string, x: any) {
         online: !!page && at(page, listing),
         opened: !!page,
       })),
+      total: Number(db.prepare("SELECT count(*) AS n FROM events").get()?.n),
       logs: db
         .prepare(
-          "SELECT e.t,a.data,e.msg FROM events e JOIN accounts a ON e.id=a.id ORDER BY e.rowid DESC LIMIT 50",
+          "SELECT e.t,a.data,e.msg FROM events e JOIN accounts a ON e.id=a.id ORDER BY e.rowid DESC LIMIT 8 OFFSET ?",
         )
-        .all()
+        .all(Math.max(0, Number(x?.page) || 0) * 8)
         .map((row) => ({
           t: row.t,
           name: JSON.parse(String(row.data)).name,
@@ -379,7 +378,12 @@ async function prepare(j: Job) {
           " • بدون اقدام خرید",
         true,
       );
-    } else log(j, "تطبیق شد • " + result.title);
+    } else
+      log(
+        j,
+        "تطبیق شد • " + result.title + " • " + result.status,
+        result.status !== "موجود",
+      );
   } catch (e) {
     if (valid()) {
       j.armed = "";
@@ -412,6 +416,11 @@ async function monitor(j: Job) {
     // selected even while refresh is locked.
     let result = await inspect(p, j);
     if (!active(j, run)) return;
+    if (result.status !== j.stock) {
+      j.stock = result.status;
+      j.last = new Date().toISOString();
+      log(j, "وضعیت • " + result.status, true);
+    }
     if (result.status !== "موجود") {
       const enabled = await refreshButton(p).isEnabled({ timeout: 800 });
       if (!active(j, run)) return;
@@ -434,32 +443,48 @@ async function monitor(j: Job) {
     }
     if (!active(j, run)) return;
     j.last = new Date().toISOString();
+    const changed = j.stock !== result.status;
     j.stock = result.status;
-    log(j, "بررسی موجودی • " + result.status);
+    log(
+      j,
+      "بررسی موجودی • " + result.status,
+      changed && result.status !== "موجود",
+    );
     if (result.status === "نامشخص") throw Error("match");
     if (result.status === "موجود") {
       persistLock(j, "نتیجه نامشخص، سبد را بررسی کنید");
       j.armed = "";
       log(j, "در حال افزودن به سبد");
-      const qty = await add(p, result.button, j);
+      const qty = await add(
+        p,
+        result.button,
+        { model: j.model || result.title, size: j.size },
+        j.qty,
+      );
       const message =
-        qty === j.qty
-          ? "در سبد • " + qty + " حلقه، پرداخت دستی"
+        qty && (!j.qty || qty === j.qty)
+          ? "در سبد • " +
+            qty.toLocaleString("fa-IR") +
+            " حلقه • " +
+            result.title +
+            " • پرداخت دستی"
           : "در سبد • تعداد " +
             (qty || "نامشخص") +
-            "، پیش از پرداخت بررسی کنید";
+            " • تعداد درخواستی " +
+            (j.qty || "پیش‌فرض") +
+            " • بررسی دستی";
       persistLock(j, message);
       log(j, message, true);
       await p.bringToFront().catch(() => {});
     } else {
       if (await refreshButton(p).isDisabled({ timeout: 800 }))
         j.gate = "closed";
-      log(
-        j,
-        j.gate === "closed"
+      j.phase =
+        result.status +
+        " • " +
+        (j.gate === "closed"
           ? "در انتظار باز شدن دکمه سایت"
-          : "پایش صفحه • انتظار برای قفل و باز شدن دکمه",
-      );
+          : "پایش صفحه • انتظار برای قفل و باز شدن دکمه");
     }
   } catch (e) {
     if ((e as Error).message === "http429") {
@@ -487,7 +512,7 @@ function tick() {
       codes.delete(j.id);
       j.armed = "";
       j.run++;
-      log(j, "پایان بازه پایش", true);
+      log(j, "پایان پایش • " + j.stock, true);
       continue;
     }
     armed = true;
@@ -544,8 +569,8 @@ else
         return await command(action, x);
       } catch (e) {
         const msg: Record<string, string> = {
-          duplicate: "نام یا کد ملی تکراری است.",
-          input: "نام، کد ملی ده رقمی، مدل و سایز استاندارد را وارد کنید.",
+          duplicate: "کد ملی تکراری است.",
+          input: "نام، کد ملی ده رقمی و سایز استاندارد را وارد کنید.",
           match: "یک محصول یکتا پیدا نشد. طرح گل و سایز را بررسی کنید.",
           listing: "ابتدا وارد حساب شوید و صفحه خرید را باز کنید.",
           locked: "ابتدا نتیجه سبد را بررسی کنید.",

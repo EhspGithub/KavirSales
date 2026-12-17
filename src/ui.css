@@ -260,3 +260,29 @@ form input {
 form p {
   overflow-wrap: anywhere;
 }
+.logs > div,
+.logs time,
+.pager {
+  font-size: 12px;
+}
+.logs > div {
+  padding: 5px 0;
+  gap: 14px;
+}
+.pager {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: flex-end;
+}
+.pager button {
+  font-size: 12px;
+  min-height: 28px;
+  padding: 3px 11px;
+}
+.report {
+  color: #00634f;
+  background: #e0f6ee;
+  max-height: 120px;
+  overflow: auto;
+}

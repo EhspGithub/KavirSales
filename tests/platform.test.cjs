@@ -55,7 +55,7 @@ test("mobile watcher uses precise card and never forces a locked refresh", async
     await p.goto(listing);
     const check = (mode) =>
       p.evaluate(script + '("KB77","205/60R15","' + mode + '")');
-    assert.equal(await check("refresh"), "wait");
+    assert.equal(await check("refresh"), "waitEmpty");
     await p.locator("article button").evaluate((el) => (el.disabled = false));
     assert.equal(await check("poll"), "ready");
     assert.equal(await check("buy"), "sent");
@@ -85,6 +85,66 @@ test("browser pairing requires same-origin request and desktop consent", async (
     assert.equal((await pair("https://example.org")).status, 403);
     assert.equal((await (await pair(origin)).json()).key, hash.slice(1));
   } finally {
+    server.close();
+  }
+});
+test("Excel import preserves leading zeros and blank model", async () => {
+  const saved = [];
+  const { server, url } = await serve(
+    "out",
+    async (action, x) => {
+      if (action === "save") saved.push(x);
+      return { jobs: [], logs: [], total: 0 };
+    },
+    0,
+  );
+  const b = await chromium.launch({ channel: "chrome" });
+  try {
+    const p = await b.newPage();
+    p.on("dialog", (d) => d.accept());
+    await p.goto(url);
+    const { zipSync, unzipSync, strFromU8, strToU8 } = require("fflate");
+    const files = unzipSync(
+      require("node:fs").readFileSync("KavirSales-template.xlsx"),
+    );
+    const sheet = "xl/worksheets/sheet1.xml";
+    const row = ["Test", "0000000000", "00123", "205/60R15", "", "2"]
+      .map(
+        (v, i) =>
+          '<c r="' +
+          String.fromCharCode(65 + i) +
+          '2" t="inlineStr"><is><t>' +
+          v +
+          "</t></is></c>",
+      )
+      .join("");
+    files[sheet] = strToU8(
+      strFromU8(files[sheet]).replace(
+        /<x:row r="2"[^>]*>.*?<\/x:row>/s,
+        '<row r="2">' + row + "</row>",
+      ),
+    );
+    await p
+      .locator("#sheet")
+      .setInputFiles(
+        process.env.KAVIR_TEST_WORKBOOK || {
+          name: "sample.xlsx",
+          mimeType:
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          buffer: Buffer.from(zipSync(files)),
+        },
+      );
+    await p.locator("aside").waitFor({ timeout: 4000 });
+    assert.equal(
+      saved[0]?.user,
+      "0000000000",
+      await p.locator("aside").innerText(),
+    );
+    assert.equal(saved[0].code, "00123");
+    assert.equal(saved[0].model, "");
+    assert.equal(saved[0].qty, 2);
+  } finally {
+    await b.close();
     server.close();
   }
 });

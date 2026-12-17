@@ -28,7 +28,9 @@
         c.querySelector("h1,h2,h3,h4,h5,h6,[role=heading]")?.innerText.trim() ||
         "";
       return (
-        norm(name.split(/\s+/).pop()) === model &&
+        (!model ||
+          norm(name) === norm(model) ||
+          norm(name.split(/\s+/).pop()) === norm(model)) &&
         norm(
           c.innerText.match(
             /[0-9۰-۹٠-٩]{3}\s*\/\s*[0-9۰-۹٠-٩]{2}\s*R\s*[0-9۰-۹٠-٩]{2}/i,
@@ -38,26 +40,44 @@
     },
   );
   if (
-    cards.length !== 1 ||
+    !cards.length ||
+    (model && cards.length !== 1) ||
     document.body.innerText.includes("تایر شما انتخاب شده")
   )
     return "match";
-  const buy = button(cards[0], /^افزودنبهسبدخرید$/);
+  const getBuy = (c) => button(c, /^(افزودنبهسبدخرید|خرید)$/);
+  const selected =
+    cards.find(
+      (c) => active(getBuy(c)) && !/اتمام موجودی|ناموجود/.test(c.innerText),
+    ) || cards[0];
+  const buy = getBuy(selected);
   const refresh = button(document, /^بروزرسانی(موجودی)?$/);
   const status =
     document.getElementById("availability-status")?.innerText || "";
   if (!refresh || /خطا|محدودیت|ناموفق|تلاش مجدد/.test(status)) return "error";
   if (mode === "check") return "ok";
-  if (active(buy) && !/اتمام موجودی|ناموجود/.test(cards[0].innerText)) {
+  if (active(buy) && !/اتمام موجودی|ناموجود/.test(selected.innerText)) {
     if (mode === "buy") {
       buy.click();
       return "sent";
     }
+    if (!model)
+      return (
+        "target" +
+        encodeURIComponent(
+          selected
+            .querySelector("h1,h2,h3,h4,h5,h6,[role=heading]")
+            .innerText.trim(),
+        )
+      );
     return "ready";
   }
   if (mode === "refresh" && active(refresh)) {
     refresh.click();
     return "refresh";
   }
-  return active(refresh) ? "open" : "wait";
+  return (
+    (active(refresh) ? "open" : "wait") +
+    (selected.innerText.includes("اتمام موجودی") ? "End" : "Empty")
+  );
 });

@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@fontsource/vazirmatn": "5.3.1",
+    "fflate": "^0.8.2",
     "lucide-react": "1.94.0",
     "playwright-core": "1.66.0",
     "react": "19.3.1",

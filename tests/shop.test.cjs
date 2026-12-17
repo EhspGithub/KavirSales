@@ -78,3 +78,27 @@ test("offline Chrome simulation: cooldown, exact card, handoff and duplicates", 
     await b.close();
   }
 });
+test("optional model, exact size, quantity controls and quota", async () => {
+  const b = await chromium.launch({ channel: "chrome" });
+  try {
+    const p = await b.newPage();
+    await p.route("**/*", (r) =>
+      r.fulfill({
+        contentType: "text/html; charset=utf-8",
+        body:
+          r.request().url() === listing
+            ? "<article><h2>KB1</h2>205/60R15 ناموجود</article><article><h2>KB2</h2>195/60R15<button>خرید</button></article><article><h2>KB3</h2>205/60R15<button onclick=\"location.href='/esale/payment'\">خرید</button></article>"
+            : '<div>سبد خرید</div><h2>KB3</h2>205/60R15<div role="group" aria-label="تعداد تایر"><button aria-label="کاهش تعداد تایر" onclick="n.innerText=Number(n.innerText)-1">−</button><span id=n role=status>4</span><button aria-label="افزایش تعداد تایر" disabled>+</button></div><button onclick="document.body.innerText=0">پرداخت</button>',
+      }),
+    );
+    await p.goto(listing);
+    const result = await inspect(p, { size: choice.size, model: "" });
+    assert.equal(result.title, "KB3");
+    const order = { model: result.title, size: choice.size };
+    assert.equal(await add(p, result.button, order, 2), 2);
+    assert.equal(await require("../out/shop.cjs").adjust(p, order, 4), 2);
+    assert.equal(await p.locator("#n").innerText(), "2");
+  } finally {
+    await b.close();
+  }
+});
