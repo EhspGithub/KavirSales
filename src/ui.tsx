@@ -41,7 +41,29 @@ const clock = (d: string | number) =>
     hour12: false,
   });
 const fa = (n: number) => n.toLocaleString("fa-IR");
-const api = (window as any).kavir;
+const desktop = (window as any).kavir;
+if (!desktop && location.hash) {
+  sessionStorage.setItem("key", location.hash.slice(1));
+  history.replaceState(null, "", "/");
+}
+const api = desktop ?? {
+  async call(action: string, input?: any) {
+    try {
+      const r = await fetch("/command", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + sessionStorage.getItem("key"),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ action, input }),
+      });
+      if (r.ok) return await r.json();
+    } catch {}
+    return {
+      error: "اتصال قطع است. از برنامه ویندوز گزینه «در مرورگر» را بزنید.",
+    };
+  },
+};
 function Dashboard() {
   const [data, set] = useState<Data>({ jobs: [], logs: [] }),
     [now, time] = useState(Date.now()),
@@ -52,6 +74,7 @@ function Dashboard() {
   const update = async () => {
     const result = await api.call("state");
     if (result?.jobs) set(result);
+    else if (result?.error) warn(result.error);
     time(Date.now());
   };
   useEffect(() => {
@@ -85,6 +108,12 @@ function Dashboard() {
         <div className="brand">
           <Disc3 size={35} /> کویر <small>دستیار خرید تایر</small>
         </div>
+        {desktop && (
+          <button onClick={() => run("web")}>
+            <ExternalLink />
+            در مرورگر
+          </button>
+        )}
         <div className="time">
           <Clock3 size={17} /> ساعت تهران <b dir="ltr">{clock(now)}</b>
         </div>

@@ -1,7 +1,7 @@
 const { buildSync } = require("esbuild");
 const fs = require("node:fs");
 fs.mkdirSync("out", { recursive: true });
-for (const name of ["main", "preload", "shop"]) {
+for (const name of ["main", "preload", "shop", "web"]) {
   buildSync({
     entryPoints: ["src/" + name + ".ts"],
     platform: "node",

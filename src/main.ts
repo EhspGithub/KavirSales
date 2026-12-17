@@ -1,3 +1,5 @@
+import { serve } from "./web";
+import { shell, dialog } from "electron";
 import {
   app,
   BrowserWindow,
@@ -41,6 +43,8 @@ type Job = Account & {
   opening?: boolean;
   minutes: number;
   next: number;
+  gate?: "closed" | "unknown";
+
   run: number;
 };
 let db: DatabaseSync,
@@ -100,6 +104,7 @@ async function open(j: Job) {
     context = await b.newContext({ storageState, viewport: null });
     const p = await context.newPage();
     j.page = p;
+    j.gate = undefined;
     p.on("close", () => {
       if (j.page === p) {
         j.page = undefined;
@@ -271,14 +276,30 @@ async function monitor(j: Job) {
   j.busy = true;
   try {
     if (!p || !at(p, listing)) throw Error("listing");
-    const updated = await refresh(p);
+    // Local DOM reads never consume a request slot. Existing stock can be
+    // selected even while refresh is locked.
+    let result = await inspect(p, j);
     if (!active(j, run)) return;
-    if (!updated) {
-      j.next = Date.now() + 250;
-      return;
+    if (result.status !== "موجود") {
+      const enabled = await refreshButton(p).isEnabled({ timeout: 800 });
+      if (!active(j, run)) return;
+      if (!enabled) {
+        j.gate = "closed";
+        return;
+      }
+      if (j.gate === "unknown" || Date.now() < nextRequest) return;
+      const started = Date.now();
+      nextRequest = started + 1000;
+      j.next = started;
+      j.gate = "unknown";
+      const updated = await refresh(p);
+      if (!updated) {
+        j.gate = "closed";
+        return;
+      }
+      if (!active(j, run)) return;
+      result = await inspect(p, j);
     }
-    // Read the actual rendered card. A positive response alone cannot authorize a click.
-    const result = await inspect(p, j);
     if (!active(j, run)) return;
     j.last = new Date().toISOString();
     j.stock = result.status;
@@ -299,10 +320,14 @@ async function monitor(j: Job) {
       log(j, message, true);
       await p.bringToFront().catch(() => {});
     } else {
-      // Respect the shop's own cooldown. Fall back conservatively if no cooldown is visible.
-      j.next =
-        Date.now() +
-        ((await refreshButton(p).isDisabled({ timeout: 1000 })) ? 250 : 15000);
+      if (await refreshButton(p).isDisabled({ timeout: 800 }))
+        j.gate = "closed";
+      log(
+        j,
+        j.gate === "closed"
+          ? "در انتظار باز شدن دکمه سایت"
+          : "پایش صفحه • انتظار برای قفل و باز شدن دکمه",
+      );
     }
   } catch (e) {
     if ((e as Error).message === "http429") {
@@ -338,14 +363,9 @@ function tick() {
     }
     armed = true;
   }
-  if (t >= nextRequest && now.sec >= 28800) {
-    const candidate = [...jobs.values()]
-      .filter((j) => !j.busy && j.armed === now.day && t >= j.next)
-      .sort((a, b) => a.next - b.next)[0];
-    if (candidate) {
-      nextRequest = t + 1000;
-      void monitor(candidate);
-    }
+  if (now.sec >= 28800) {
+    for (const j of [...jobs.values()].sort((a, b) => a.next - b.next))
+      if (!j.busy && j.armed === now.day) void monitor(j);
   }
   if (armed && block === undefined)
     block = powerSaveBlocker.start("prevent-app-suspension");
@@ -382,8 +402,7 @@ else
     });
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("will-navigate", (e) => e.preventDefault());
-    ipcMain.handle("kavir", async (event, action, x = {}) => {
-      if (event.senderFrame !== win.webContents.mainFrame) return;
+    async function execute(action: string, x: any = {}) {
       try {
         return await command(action, x);
       } catch (e) {
@@ -402,13 +421,33 @@ else
             "عملیات انجام نشد. وضعیت مرورگر را بررسی کنید.",
         };
       }
+    }
+    let local: ReturnType<typeof serve> | undefined;
+    async function launchWeb() {
+      try {
+        local ??= serve(__dirname, execute);
+        await shell.openExternal((await local).url);
+      } catch {
+        local = undefined;
+        dialog.showErrorBox(
+          "کویر",
+          "راه‌اندازی مرورگر ناموفق بود. پورت ۸۷۸۷ را بررسی کنید.",
+        );
+      }
+    }
+    ipcMain.handle("kavir", (event, action, x) => {
+      if (event.senderFrame !== win.webContents.mainFrame) return;
+      if (action === "web") return launchWeb();
+      return execute(action, x);
     });
+    if (process.argv.includes("--web")) void launchWeb();
     win.loadFile(path.join(__dirname, "index.html"));
-    app.on("second-instance", () => {
+    app.on("second-instance", (_, args) => {
+      if (args.includes("--web")) return void launchWeb();
       win.restore();
       win.focus();
     });
-    setInterval(tick, 150);
+    setInterval(tick, 100);
   });
 app.on("window-all-closed", () => {
   void browser?.then((b) => b.close());

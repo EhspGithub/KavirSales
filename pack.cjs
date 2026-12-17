@@ -2,9 +2,10 @@ const fs = require("node:fs"),
   path = require("node:path");
 if (process.platform !== "win32" || process.arch !== "x64")
   throw Error("Windows x64 required");
-const folder = "dist/KavirSales";
+const folder = "dist/KavirSales-v2";
 const dst = folder + "/resources/app";
 fs.cpSync(path.dirname(require("electron")), folder, { recursive: true });
+fs.copyFileSync("Localhost.cmd", folder + "/Localhost.cmd");
 fs.renameSync(folder + "/electron.exe", folder + "/KavirSales.exe");
 fs.mkdirSync(dst, { recursive: true });
 fs.copyFileSync("package.json", dst + "/package.json");
