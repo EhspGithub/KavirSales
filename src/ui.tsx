@@ -83,8 +83,10 @@ function Dashboard() {
     [minutes, duration] = useState(15),
     [startTime, choose] = useState(""),
     [error, warn] = useState("");
+  const [disconnected, setDisconnected] = useState(false);
   const update = async () => {
     const result = await api.call("state");
+    setDisconnected(!desktop && !result?.jobs);
     if (result?.jobs) set(result);
     else if (result?.error) warn(result.error);
     time(Date.now());
@@ -107,6 +109,40 @@ function Dashboard() {
     }
     await update();
   }
+  if (disconnected)
+    return (
+      <main>
+        <article className="empty">
+          <Disc3 size={48} />
+          <h2>اتصال به کویر</h2>
+          <p>
+            برنامه ویندوز را باز نگه دارید و درخواست اتصال را در همان برنامه
+            تأیید کنید.
+          </p>
+          <button
+            className="primary"
+            onClick={async () => {
+              try {
+                const res = await fetch("/pair", {
+                  method: "POST",
+                  headers: { "X-Kavir-Pair": "1" },
+                });
+                if (res.ok) {
+                  sessionStorage.setItem("key", (await res.json()).key);
+                  warn("");
+                  await update();
+                  return;
+                }
+              } catch {}
+              warn("اتصال برقرار نشد");
+            }}
+          >
+            درخواست اتصال
+          </button>
+          {error}
+        </article>
+      </main>
+    );
   const { jobs, logs } = data;
   const count = jobs.filter((j) => j.armed).length;
   const close = () => {
@@ -466,6 +502,23 @@ function Dashboard() {
                   در بازه فعال، با اولین تطبیق یک بار به سبد اضافه می‌شود. تعداد
                   را سایت تعیین می‌کند. پیش از پرداخت سبد را بررسی کنید.
                 </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    confirm(
+                      "ورود و تطبیق همین حالا با اجازه صاحب حساب، بدون افزودن به سبد انجام شود؟",
+                    ) &&
+                    run("arm", {
+                      ids: arm?.map((j) => j.id),
+                      preview: true,
+                      minutes: 5,
+                      allowed: true,
+                    })
+                  }
+                >
+                  <ScanSearch />
+                  فقط آزمایش ورود و تطبیق
+                </button>
                 <label className="agree">
                   <input type="checkbox" required />
                   برای این حساب‌ها اجازه پایش و افزودن خودکار در چارچوب شرایط

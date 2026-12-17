@@ -65,3 +65,26 @@ test("mobile watcher uses precise card and never forces a locked refresh", async
     await b.close();
   }
 });
+test("browser pairing requires same-origin request and desktop consent", async () => {
+  let allowed = false;
+  const { server, url } = await serve(
+    "out",
+    async () => ({}),
+    0,
+    async () => allowed,
+  );
+  try {
+    const { origin, hash } = new URL(url);
+    const pair = (source) =>
+      fetch(origin + "/pair", {
+        method: "POST",
+        headers: { origin: source, "x-kavir-pair": "1" },
+      });
+    assert.equal((await pair(origin)).status, 403);
+    allowed = true;
+    assert.equal((await pair("https://example.org")).status, 403);
+    assert.equal((await (await pair(origin)).json()).key, hash.slice(1));
+  } finally {
+    server.close();
+  }
+});

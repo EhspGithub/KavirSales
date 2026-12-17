@@ -7,6 +7,7 @@ export function serve(
   folder: string,
   command: (action: string, input: any) => Promise<unknown>,
   port = 8787,
+  approve?: () => Promise<boolean>,
 ) {
   const key = randomBytes(32).toString("hex");
   const types: Record<string, string> = {
@@ -21,7 +22,8 @@ export function serve(
       .filter((n) => /^(index\.html|ui\.(css|js)|[\w.-]+\.woff2?)$/.test(n))
       .map((n) => [n === "index.html" ? "/" : "/" + n, n]),
   );
-  let host = "";
+  let host = "",
+    pending = false;
   const server = createServer(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader(
@@ -36,6 +38,24 @@ export function serve(
     };
     if (req.headers.host !== host) return reject();
     try {
+      if (
+        req.method === "POST" &&
+        req.url === "/pair" &&
+        req.headers.origin === "http://" + host &&
+        req.headers["x-kavir-pair"] === "1" &&
+        approve &&
+        !pending
+      ) {
+        pending = true;
+        try {
+          if (!(await approve())) return reject();
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify({ key }));
+          return;
+        } finally {
+          pending = false;
+        }
+      }
       const file = files.get(req.url || "");
       if (req.method === "GET" && file) {
         res.setHeader("Content-Type", types[path.extname(file)]);

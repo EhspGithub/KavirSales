@@ -44,6 +44,7 @@ type Job = Account & {
   end: number;
   ready: boolean;
   configured: boolean;
+  preview?: boolean;
   next: number;
   gate?: "closed" | "unknown";
 
@@ -224,6 +225,7 @@ async function command(action: string, x: any) {
     )
       throw Error("busy");
     for (const job of selected) {
+      job.preview = x.preview === true;
       job.start = start;
       job.end = start + x.minutes * 60000;
       job.run++;
@@ -365,7 +367,19 @@ async function prepare(j: Job) {
     j.ready = true;
     j.stock = result.status;
     j.last = new Date().toISOString();
-    log(j, "تطبیق شد • " + result.title);
+    if (j.preview) {
+      j.armed = "";
+      j.ready = false;
+      log(
+        j,
+        "آزمایش موفق • " +
+          result.title +
+          " • " +
+          result.status +
+          " • بدون اقدام خرید",
+        true,
+      );
+    } else log(j, "تطبیق شد • " + result.title);
   } catch (e) {
     if (valid()) {
       j.armed = "";
@@ -530,7 +544,6 @@ else
         return await command(action, x);
       } catch (e) {
         const msg: Record<string, string> = {
-          late: "بازه امروز گذشته است. فردا قبل از ۸ فعال کنید.",
           duplicate: "نام یا کد ملی تکراری است.",
           input: "نام، کد ملی ده رقمی، مدل و سایز استاندارد را وارد کنید.",
           match: "یک محصول یکتا پیدا نشد. طرح گل و سایز را بررسی کنید.",
@@ -548,7 +561,18 @@ else
     let local: ReturnType<typeof serve> | undefined;
     async function launchWeb() {
       try {
-        local ??= serve(__dirname, execute);
+        local ??= serve(__dirname, execute, 8787, async () => {
+          const result = await dialog.showMessageBox(win, {
+            type: "question",
+            title: "اتصال مرورگر",
+            message:
+              "آیا خودتان درخواست اتصال پنل محلی را فرستادید؟ این دسترسی امکان مشاهده و تغییر سفارش‌ها و شروع پایش را می‌دهد.",
+            buttons: ["رد درخواست", "اتصال"],
+            defaultId: 0,
+            cancelId: 0,
+          });
+          return result.response === 1;
+        });
         await shell.openExternal((await local).url);
       } catch {
         local = undefined;
