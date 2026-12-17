@@ -6,7 +6,11 @@ const assert = require("node:assert/strict");
   const data = fs.mkdtempSync(path.resolve("dist", "smoke-"));
   const start = () =>
     _electron.launch({
-      executablePath: path.resolve("dist/KavirSales-v5/KavirSales.exe"),
+      executablePath: path.resolve(
+        "dist/KavirSales-v" +
+          require("../package.json").version +
+          "/KavirSales.exe",
+      ),
       args: ["--user-data-dir=" + data],
       timeout: 15000,
     });
@@ -14,6 +18,9 @@ const assert = require("node:assert/strict");
   try {
     let page = await app.firstWindow({ timeout: 8000 });
     page.setDefaultTimeout(10000);
+    await page
+      .getByText("v" + require("../package.json").version, { exact: true })
+      .waitFor();
     page.on("pageerror", (err) => console.error(err.message));
     await page.getByText("حساب جدید").click();
     for (const [key, value] of [

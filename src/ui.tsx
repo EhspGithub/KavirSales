@@ -57,6 +57,7 @@ const clock = (d: string | number) =>
     hour12: false,
   });
 const fa = (n: number) => n.toLocaleString("fa-IR");
+declare const __VERSION__: string;
 const desktop = (window as any).kavir;
 if (!desktop && location.hash) {
   sessionStorage.setItem("key", location.hash.slice(1));
@@ -207,8 +208,11 @@ function Dashboard() {
       <header>
         <div className="brand">
           <Disc3 size={35} /> کویر <small>دستیار خرید تایر</small>
+          <b className="version" dir="ltr">
+            v{__VERSION__}
+          </b>
         </div>
-        {desktop && (
+        {(desktop || (data as any).tauri) && (
           <button onClick={() => run("web")}>
             <ExternalLink />
             در مرورگر

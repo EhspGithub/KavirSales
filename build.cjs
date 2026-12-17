@@ -14,6 +14,7 @@ buildSync({
   entryPoints: ["src/ui.tsx"],
   bundle: true,
   minify: true,
+  define: { __VERSION__: JSON.stringify(require("./package.json").version) },
   loader: { ".woff2": "file", ".woff": "file" },
   outfile: "out/ui.js",
 });

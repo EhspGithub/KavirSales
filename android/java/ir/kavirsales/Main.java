@@ -67,7 +67,7 @@ public class Main extends Activity {
         root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
         root.setFitsSystemWindows(true);root.setPadding(16,16,16,16);
         TextView heading=new TextView(this);
-        heading.setText("کویر   •   زمان تهران (خالی برای شروع فوری)   •   مدت به دقیقه");
+        heading.setText("v"+BuildConfig.VERSION_NAME+"   •   کویر   •   زمان تهران (خالی برای شروع فوری)   •   مدت به دقیقه");
         root.addView(heading);
         LinearLayout bar=new LinearLayout(this);
         time=field(bar,"HH:mm","");

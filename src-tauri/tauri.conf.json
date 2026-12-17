@@ -1,0 +1,28 @@
+{
+  "productName": "KavirSales Tauri",
+  "version": "0.6.0",
+  "identifier": "ir.kavirsales.tauri",
+  "app": {
+    "windows": []
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/icon.ico"
+    ],
+    "resources": [
+      "engine/"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  },
+  "build": {
+    "frontendDist": "static"
+  }
+}

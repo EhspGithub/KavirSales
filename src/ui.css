@@ -305,3 +305,13 @@ form p {
   color: #854500;
   background: #fff2c7;
 }
+
+.version {
+  font:
+    600 13px Segoe UI,
+    sans-serif;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: #d9f4ed;
+  color: #075d51;
+}

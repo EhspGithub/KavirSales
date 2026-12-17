@@ -583,7 +583,9 @@ else
         ...init(JSON.parse(String(row.data)), String(row.result)),
         configured: !!row.login,
       });
+    const embedded = process.argv.includes("--tauri-engine");
     win = new BrowserWindow({
+      show: !embedded,
       width: 1210,
       height: 840,
       minWidth: 900,
@@ -647,9 +649,36 @@ else
       return execute(action, x);
     });
     if (process.argv.includes("--web")) void launchWeb();
-    win.loadFile(path.join(__dirname, "index.html"));
+    if (embedded) {
+      // A private inherited pipe carries the random loopback URL to WebView2.
+      const owner = process.ppid;
+      setInterval(() => {
+        try {
+          process.kill(owner, 0);
+        } catch {
+          app.quit();
+        }
+      }, 1500);
+      void serve(
+        __dirname,
+        async (action, input) => {
+          if (action === "web") {
+            await launchWeb();
+            return {};
+          }
+          const response = await execute(action, input);
+          return action === "state" ? { ...response, tauri: true } : response;
+        },
+        0,
+      )
+        .then(({ url }) =>
+          require("node:fs").writeSync(1, "KAVIR " + url + "\n"),
+        )
+        .catch(() => app.quit());
+    } else win.loadFile(path.join(__dirname, "index.html"));
     app.on("second-instance", (_, args) => {
       if (args.includes("--web")) return void launchWeb();
+      if (embedded) return;
       win.restore();
       win.focus();
     });
