@@ -154,12 +154,73 @@ export async function adjust(p: Page, choice: Choice, qty: number) {
   }
   return null;
 }
-export async function add(p: Page, button: Locator, choice: Choice, qty = 0) {
+const outcome: (begin: boolean) => string = require("./outcome.js");
+export async function add(
+  p: Page,
+  button: Locator,
+  choice: Choice,
+  qty = 0,
+  allowed = () => true,
+  report = (msg: string) => {},
+  waitMs = 12000,
+) {
   if (!at(p, listing)) throw Error("listing");
-  await button.click({ timeout: 2500 });
-  await p.waitForURL(checkout + "**", { timeout: 12000 });
-  if (!at(p, checkout)) throw Error("checkout");
-  const basket = p.getByText("سبد خرید", { exact: true });
-  await basket.waitFor({ timeout: 4000 });
-  return adjust(p, choice, qty);
+  let limited = false;
+  const check = (r: import("playwright-core").Response) => {
+    if (r.status() === 429 && r.url().startsWith(origin + "/")) limited = true;
+  };
+  p.on("response", check);
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (!at(p, listing)) break;
+      if (
+        (await p.evaluate(outcome, true)) !== "ready" ||
+        !allowed() ||
+        limited
+      )
+        throw Error("blocked");
+      await button.click({ timeout: 1800 });
+      const until = Date.now() + waitMs;
+      let rejected = false;
+      while (at(p, listing) && Date.now() < until && !limited) {
+        const status = await p.evaluate(outcome, false).catch(() => "outside");
+        if (status === "failed") {
+          rejected = true;
+          break;
+        }
+        if (status === "blocked") throw Error("blocked");
+        await p.waitForTimeout(100);
+      }
+      if (!rejected) break;
+      if (attempt === 2) throw Error("rejected");
+      report(
+        "افزودن ناموفق • بررسی برای تلاش " +
+          (attempt + 2).toLocaleString("fa-IR"),
+      );
+      await p.waitForTimeout(1000 * (attempt + 1));
+      if (!at(p, listing)) break;
+      if (!allowed() || limited) throw Error("blocked");
+      const result = await inspect(p, choice);
+      if (result.status !== "موجود") throw Error(result.status);
+      button = result.button;
+    }
+    if (!at(p, checkout)) throw Error("checkout");
+    await p.getByText("سبد خرید", { exact: true }).waitFor({ timeout: 4000 });
+    return await adjust(p, choice, qty);
+  } finally {
+    p.off("response", check);
+    if (limited) throw Error("http429");
+  }
+}
+export function tone(msg: string) {
+  if (msg.startsWith("در سبد • ") && msg.endsWith("• پرداخت دستی"))
+    return "confirmed";
+  if (
+    /ناموجود|اتمام موجودی|ناموفق|محدودیت درخواست|خطا|پیدا نشد|برقرار نشد/.test(
+      msg,
+    )
+  )
+    return "failed";
+  if (/نامشخص|بررسی دستی|سبد را بررسی/.test(msg)) return "uncertain";
+  return "";
 }

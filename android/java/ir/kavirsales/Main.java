@@ -16,12 +16,20 @@ public class Main extends Activity {
     LinearLayout root;
     EditText time,minutes;
     ArrayList<Order> orders=new ArrayList<>();
-    String login,script,cart;
- final ArrayList<String> logs=new ArrayList<>();
+    String login,script,cart,outcome;
+ CharSequence colored(String label,String text){
+    android.text.SpannableString line=new android.text.SpannableString(label+text);
+    int color=text.endsWith("پرداخت دستی")?0xff087040:
+      text.matches(".*(ناموجود|اتمام موجودی|ناموفق|محدودیت|خطا|پیدا نشد).*")?0xffb01627:
+      text.matches(".*(بررسی|تأیید نشد|نامشخص).*")?0xff854500:0xff334155;
+    line.setSpan(new android.text.style.ForegroundColorSpan(color),label.length(),line.length(),33);
+    return line;
+ }
+ final ArrayList<CharSequence> logs=new ArrayList<>();
  void history(int page){
    int offset=page*8;
    TextView list=new TextView(this);list.setTextSize(12);list.setPadding(35,20,35,20);
-   list.setText(android.text.TextUtils.join("\n\n",logs.subList(offset,Math.min(offset+8,logs.size()))));
+   for(CharSequence l:logs.subList(offset,Math.min(offset+8,logs.size()))){list.append(l);list.append("\n\n");}
    AlertDialog.Builder d=new AlertDialog.Builder(this).setTitle("گزارش • صفحه "+(page+1)).setView(list).setNeutralButton("بستن",null);
    if(page>0)d.setNegativeButton("قبلی",(a,b)->history(page-1));
    if(offset+8<logs.size())d.setPositiveButton("بعدی",(a,b)->history(page+1));
@@ -52,7 +60,7 @@ public class Main extends Activity {
     protected void onCreate(Bundle bundle){
         super.onCreate(bundle);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        try{login=asset("login.js");script=asset("watch.js");cart=asset("cart.js");}
+        try{login=asset("login.js");script=asset("watch.js");cart=asset("cart.js");outcome=asset("outcome.js");}
         catch(Exception e){message("خطای بارگذاری");finish();return;}
         root=new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -140,7 +148,7 @@ public class Main extends Activity {
                 batch.add(o);names+="\n"+o.summary();
             }
             if(batch.isEmpty()){message("ابتدا حساب را تنظیم و قفل قبلی را بررسی کنید");return;}
-            new AlertDialog.Builder(this).setMessage("ورود و افزودن مجاز به سبد با تعداد انتخابی در محدوده مجاز؟ پرداخت دستی است. برنامه را باز نگه دارید."+names)
+            new AlertDialog.Builder(this).setMessage("ورود و افزودن مجاز به سبد با تعداد انتخابی در محدوده مجاز؟ پرداخت دستی است. برنامه را باز نگه دارید. ورود از دو دقیقه زودتر آغاز می‌شود. مدت پایش از ساعت شروع حساب می‌شود."+names)
             .setPositiveButton("شروع",(d,i)->{for(Order o:batch)o.begin(start,start+count*60000L);})
             .setNegativeButton("انصراف",null).show();
         }catch(Exception e){message("زمان مثل ۱۴:۳۰ و مدت از ۱ تا ۱۴۴۰ دقیقه");}
@@ -155,11 +163,11 @@ public class Main extends Activity {
         SharedPreferences prefs;
         String user="",code="",name="",model="",size="",args;
         JSONArray done;
-        int generation,slot,qty;
+        int generation,slot,qty,attempt;
         String target="",stock="";
         void record(String text){
-            status.setText(summary()+" • "+text);
-            logs.add(0,android.text.format.DateFormat.format("HH:mm:ss",new Date())+"  "+summary()+" • "+text);
+            status.setText(colored(summary()+" • ",text));
+            logs.add(0,colored(android.text.format.DateFormat.format("HH:mm:ss",new Date())+"  "+summary()+" • ",text));
             if(logs.size()>500)logs.remove(500);
         }
         boolean armed,waiting,sawLock,loading,prepared,started;
@@ -199,7 +207,7 @@ public class Main extends Activity {
         String summary(){return name+"  "+(model.isEmpty()?"همه مدل‌ها":model)+"  "+size+(qty>0?" • "+qty:"");}
         boolean locked(){return prefs.getBoolean("lock",false);}
         void unlock(){
-            new AlertDialog.Builder(Main.this).setMessage("سبد قبلی را بررسی کردید و اقدام مجدد مجاز است؟")
+            new AlertDialog.Builder(Main.this).setMessage("قفل از افزودن دوباره جلوگیری می‌کند. رفع آن سبد سایت را تغییر نمی‌دهد. سبد قبلی را بررسی کردید و اقدام مجدد مجاز است؟")
             .setPositiveButton("رفع قفل",(d,i)->{prefs.edit().remove("lock").commit();stop("قفل برداشته شد");})
             .setNegativeButton("انصراف",null).show();
         }
@@ -228,7 +236,7 @@ public class Main extends Activity {
         }
         void begin(long from,long to){
             if(armed||locked())return;
-            target=model;stock="";start=from;end=to;armed=true;prepared=false;started=false;
+            attempt=0;target=model;stock="";start=from;end=to;armed=true;prepared=false;started=false;
             done=new JSONArray();
             args="("+JSONObject.quote(model)+","+JSONObject.quote(size)+",";
             root.setKeepScreenOn(true);status.setText(summary()+" • در صف ورود");
@@ -264,17 +272,33 @@ public class Main extends Activity {
     void verifyCart(int id,int prev,long deadline){
         if(!armed||id!=generation)return;
         if(System.currentTimeMillis()>deadline){stop("تعداد تأیید نشد • سبد را بررسی کنید");return;}
+        if(!loading&&listing.equals(web.getUrl())){
+            web.evaluateJavascript(outcome+"(false)",raw->{
+                if(!armed||id!=generation)return;
+                if("\"failed\"".equals(raw)){
+                    if(attempt>=3){stop("افزودن ناموفق • سه تلاش • بررسی دستی");return;}
+                    record("افزودن ناموفق • بررسی برای تلاش "+(attempt+1));
+                    web.postDelayed(()->{
+                        if(!armed||id!=generation)return;
+                        if(listing.equals(web.getUrl()))step(id,"retry");
+                        else verifyCart(id,prev,deadline);
+                    },attempt*1000L);
+                }else if("\"blocked\"".equals(raw))stop("سبد را دستی بررسی کنید");
+                else web.postDelayed(()->verifyCart(id,prev,deadline),150);
+            });return;
+        }
         if(loading||!"https://kavirtire.ir/esale/payment".equals(web.getUrl())){web.postDelayed(()->verifyCart(id,prev,deadline),250);return;}
         String param="({model:"+JSONObject.quote(target)+",size:"+JSONObject.quote(size)+",qty:"+qty+",previous:"+prev+"})";
         web.evaluateJavascript(cart+param,raw->{
             if(!armed||id!=generation)return;
             String value=raw==null?"":raw.replace("\"","");
-            if(value.startsWith("done")){stop("وارد سبد شد • "+value.substring(4)+" حلقه");return;}
+            if(value.startsWith("done")){stop("وارد سبد شد • "+value.substring(4)+" حلقه • "+target+" • پرداخت دستی");return;}
             if(value.startsWith("limit")){stop("در سبد "+value.substring(5)+" حلقه • بررسی دستی");return;}
             int next=value.startsWith("step")?Integer.parseInt(value.substring(4)):prev;
             web.postDelayed(()->verifyCart(id,next,deadline),220);
         });
     }
+    void recordStatus(){status.setText(colored("",status.getText().toString()));}
     void step(int id,String mode){
         if(!armed||generation!=id)return;
         long now=System.currentTimeMillis();
@@ -286,6 +310,7 @@ public class Main extends Activity {
         web.evaluateJavascript(script+args+JSONObject.quote(mode)+")",raw->{
             if(!armed||generation!=id)return;
             String value=raw==null?"":raw.replace("\"","");
+            if((mode.equals("retry")&&!value.equals("ready"))||(mode.equals("buy")&&!value.equals("sent"))){stop("افزودن ناموفق • بررسی دستی");return;}
             if(value.startsWith("target")){
                 target=android.net.Uri.decode(value.substring(6));
                 if(target.isEmpty()){stop("مدل نامشخص");return;}
@@ -301,13 +326,19 @@ public class Main extends Activity {
                 case "ok": status.setText(summary()+" • آماده پایش");break;
                 case "ready":
                     if(!prefs.edit().putBoolean("lock",true).commit()){stop("خطای ذخیره قفل");return;}
-                    web.postDelayed(()->{if(armed&&id==generation)stop("سبد را دستی بررسی کنید");},20000);step(id,"buy");return;
+                    int currentAttempt=++attempt;
+                    web.postDelayed(()->{if(armed&&id==generation&&attempt==currentAttempt)stop("سبد را دستی بررسی کنید");},20000);
+                    web.evaluateJavascript(outcome+"(true)",result->{
+                        if(!armed||id!=generation)return;
+                        if("\"ready\"".equals(result))step(id,"buy");
+                        else stop("سبد را دستی بررسی کنید");
+                    });return;
                 case "sent":show();verifyCart(id,0,System.currentTimeMillis()+18000);return;
                 case "refresh":waiting=true;sawLock=false;status.setText("بروزرسانی ارسال شد");break;
-                case "wait":sawLock=true;status.setText(summary()+" • "+stock+" • انتظار برای سایت");break;
+                case "wait":sawLock=true;status.setText(summary()+" • "+stock+" • انتظار برای سایت");recordStatus();break;
                 case "open":
                     if((!waiting||sawLock)&&System.currentTimeMillis()>=nextRefresh){nextRefresh=System.currentTimeMillis()+1000;step(id,"refresh");return;}
-                    status.setText(summary()+" • "+stock+" • ادامه پایش");break;
+                    status.setText(summary()+" • "+stock+" • ادامه پایش");recordStatus();break;
                 default:stop("تطبیق ممکن نیست. صفحه، مدل و سبد را بررسی کنید");return;
             }
             web.postDelayed(()->step(id,"poll"),100);

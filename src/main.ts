@@ -4,7 +4,6 @@ import { shell, dialog } from "electron";
 import {
   app,
   BrowserWindow,
-  Notification,
   ipcMain,
   safeStorage,
   powerSaveBlocker,
@@ -63,7 +62,7 @@ function userFor(j: Job) {
     : "";
 }
 let nextRequest = 0;
-function log(j: Job, msg: string, notify = false) {
+function log(j: Job, msg: string) {
   j.phase = msg;
   db.prepare("INSERT INTO events VALUES(?,?,?)").run(
     new Date().toISOString(),
@@ -73,8 +72,6 @@ function log(j: Job, msg: string, notify = false) {
   db.exec(
     "DELETE FROM events WHERE rowid <= (SELECT max(rowid)-2000 FROM events)",
   );
-  if (notify && Notification.isSupported())
-    new Notification({ title: "کویر | " + j.name, body: msg }).show();
 }
 function saveSession(j: Job, state: unknown) {
   if (!safeStorage.isEncryptionAvailable()) throw Error("encrypt");
@@ -120,9 +117,19 @@ async function open(j: Job) {
         j.page = undefined;
         j.armed = "";
         j.run++;
-        log(j, "مرورگر بسته شد", true);
+        log(j, "مرورگر بسته شد");
       }
       void context?.close().catch(() => {});
+    });
+    await p.exposeBinding("__kavirChanged", ({ frame }) => {
+      if (
+        frame === p.mainFrame() &&
+        j.page === p &&
+        j.ready &&
+        !j.busy &&
+        active(j, j.run)
+      )
+        void monitor(j);
     });
     p.on("framenavigated", (frame) => {
       if (
@@ -134,7 +141,7 @@ async function open(j: Job) {
       ) {
         j.run++;
         j.armed = "";
-        log(j, "پایش متوقف شد، صفحه انتخاب محصول را باز کنید", true);
+        log(j, "پایش متوقف شد، صفحه انتخاب محصول را باز کنید");
       }
     });
     await p.goto(storageState ? listing : origin + "/esale/login", {
@@ -144,7 +151,7 @@ async function open(j: Job) {
     log(j, at(p, listing) ? "فهرست باز شد" : "وارد شوید و گزینه خرید را بزنید");
   } catch {
     if (!j.page) await context?.close().catch(() => {});
-    log(j, "اتصال برقرار نشد، Chrome و اینترنت را بررسی کنید", true);
+    log(j, "اتصال برقرار نشد، Chrome و اینترنت را بررسی کنید");
   } finally {
     j.opening = false;
   }
@@ -353,7 +360,7 @@ async function prepare(j: Job) {
           return code;
         },
         valid,
-        (msg) => log(j, msg, true),
+        (msg) => log(j, msg),
       ))
     )
       return;
@@ -363,7 +370,36 @@ async function prepare(j: Job) {
     const session = await p.context().storageState();
     if (!valid() || !at(p, listing)) return;
     saveSession(j, session);
+    await p.evaluate(() => {
+      const w = window as any;
+      w.__kavirObserver?.disconnect();
+      w.__kavirObserver = new MutationObserver((records) => {
+        if (
+          records.some((r) =>
+            (r.target instanceof Element
+              ? r.target
+              : r.target.parentElement
+            )?.closest("article,[role=article]"),
+          )
+        )
+          void w.__kavirChanged();
+      });
+      w.__kavirObserver.observe(document.body, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ["disabled", "aria-disabled", "hidden", "class"],
+      });
+    });
+    if (!valid()) return;
     j.ready = true;
+    if (!j.preview) {
+      const wake = () => {
+        if (valid() && !j.busy && active(j, run)) void monitor(j);
+      };
+      setTimeout(wake, Math.max(0, j.start - Date.now()));
+    }
     j.stock = result.status;
     j.last = new Date().toISOString();
     if (j.preview) {
@@ -376,14 +412,8 @@ async function prepare(j: Job) {
           " • " +
           result.status +
           " • بدون اقدام خرید",
-        true,
       );
-    } else
-      log(
-        j,
-        "تطبیق شد • " + result.title + " • " + result.status,
-        result.status !== "موجود",
-      );
+    } else log(j, "تطبیق شد • " + result.title + " • " + result.status);
   } catch (e) {
     if (valid()) {
       j.armed = "";
@@ -398,7 +428,6 @@ async function prepare(j: Job) {
         j,
         errors[(e as Error).message] ||
           "آماده‌سازی ناموفق بود، صفحه را بررسی کنید",
-        true,
       );
     }
   } finally {
@@ -419,7 +448,7 @@ async function monitor(j: Job) {
     if (result.status !== j.stock) {
       j.stock = result.status;
       j.last = new Date().toISOString();
-      log(j, "وضعیت • " + result.status, true);
+      log(j, "وضعیت • " + result.status);
     }
     if (result.status !== "موجود") {
       const enabled = await refreshButton(p).isEnabled({ timeout: 800 });
@@ -443,24 +472,22 @@ async function monitor(j: Job) {
     }
     if (!active(j, run)) return;
     j.last = new Date().toISOString();
-    const changed = j.stock !== result.status;
+
     j.stock = result.status;
-    log(
-      j,
-      "بررسی موجودی • " + result.status,
-      changed && result.status !== "موجود",
-    );
+    log(j, "بررسی موجودی • " + result.status);
     if (result.status === "نامشخص") throw Error("match");
     if (result.status === "موجود") {
       persistLock(j, "نتیجه نامشخص، سبد را بررسی کنید");
-      j.armed = "";
       log(j, "در حال افزودن به سبد");
       const qty = await add(
         p,
         result.button,
-        { model: j.model || result.title, size: j.size },
+        { model: result.title, size: j.size },
         j.qty,
+        () => j.run === run && !!j.armed && Date.now() < j.end,
+        (msg) => log(j, msg),
       );
+      j.armed = "";
       const message =
         qty && (!j.qty || qty === j.qty)
           ? "در سبد • " +
@@ -474,8 +501,7 @@ async function monitor(j: Job) {
             (j.qty || "پیش‌فرض") +
             " • بررسی دستی";
       persistLock(j, message);
-      log(j, message, true);
-      await p.bringToFront().catch(() => {});
+      log(j, message);
     } else {
       if (await refreshButton(p).isDisabled({ timeout: 800 }))
         j.gate = "closed";
@@ -492,13 +518,21 @@ async function monitor(j: Job) {
         if (other.armed) {
           other.run++;
           other.armed = "";
-          log(other, "محدودیت درخواست، پایش متوقف شد", true);
+          log(other, "محدودیت درخواست، پایش متوقف شد");
         }
       return;
     }
     if (j.run !== run && !j.lock) return;
     j.armed = "";
-    log(j, j.lock || "بررسی ناموفق، صفحه و ورود را کنترل کنید", true);
+    const failure = (e as Error).message;
+    if (j.lock && ["rejected", "اتمام موجودی", "ناموجود"].includes(failure))
+      persistLock(
+        j,
+        "افزودن ناموفق • " +
+          (failure === "rejected" ? "سه تلاش" : failure) +
+          " • بررسی دستی",
+      );
+    log(j, j.lock || "بررسی ناموفق، صفحه و ورود را کنترل کنید");
   } finally {
     j.busy = false;
   }
@@ -512,7 +546,7 @@ function tick() {
       codes.delete(j.id);
       j.armed = "";
       j.run++;
-      log(j, "پایان پایش • " + j.stock, true);
+      log(j, "پایان پایش • " + j.stock);
       continue;
     }
     armed = true;

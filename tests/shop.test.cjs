@@ -102,3 +102,84 @@ test("optional model, exact size, quantity controls and quota", async () => {
     await b.close();
   }
 });
+test("retry only on fresh rejection, never on silence, stale error or cancellation", async () => {
+  const b = await chromium.launch({ channel: "chrome" });
+  try {
+    const p = await b.newPage();
+    await p.route("**/*", (r) =>
+      r.fulfill({
+        contentType: "text/html; charset=utf-8",
+        body:
+          r.request().url() === listing
+            ? `<article><h3>Tondar KB77</h3>205/60R15<button onclick="window.buy()">خرید</button></article><div role="alert"></div>
+ <script>window.count=0;window.buy=()=>{count++;if(window.silent)return;if(count===2)location.href='/esale/payment';else document.querySelector('[role=alert]').innerText='محصول به سبد خرید اضافه نشد'}</script>`
+            : '<div>سبد خرید</div><h3>Tondar KB77</h3>205/60R15<div role="group" aria-label="تعداد تایر"><span role="status">۳</span></div>',
+      }),
+    );
+    await p.goto(listing);
+    const { button } = await inspect(p, choice);
+    let retries = 0;
+    assert.equal(
+      await add(
+        p,
+        button,
+        choice,
+        3,
+        () => true,
+        () => retries++,
+      ),
+      3,
+    );
+    assert.equal(retries, 1);
+    await p.goto(listing);
+    await p.evaluate(() => (window.silent = true));
+    await assert.rejects(
+      add(
+        p,
+        button,
+        choice,
+        3,
+        () => true,
+        () => {},
+        300,
+      ),
+    );
+    assert.equal(await p.evaluate(() => count), 1);
+    await p.goto(listing);
+    let running = true;
+    await assert.rejects(
+      add(
+        p,
+        button,
+        choice,
+        3,
+        () => running,
+        () => (running = false),
+      ),
+    );
+    assert.equal(await p.evaluate(() => count), 1);
+    await p.evaluate(() => (window.silent = true));
+    await assert.rejects(
+      add(
+        p,
+        button,
+        choice,
+        3,
+        () => true,
+        () => {},
+        300,
+      ),
+    );
+    assert.equal(await p.evaluate(() => count), 2);
+  } finally {
+    await b.close();
+  }
+});
+test("green requires verified basket, red for stock or failure, amber for review", () => {
+  const { tone } = require("../out/shop.cjs");
+  assert.equal(tone("در سبد • ۳ حلقه • KB77 • پرداخت دستی"), "confirmed");
+  assert.equal(tone("موجود"), "");
+  for (const msg of ["ناموجود", "اتمام موجودی", "افزودن ناموفق"])
+    assert.equal(tone(msg), "failed");
+  assert.equal(tone("نتیجه نامشخص، سبد را بررسی کنید"), "uncertain");
+});

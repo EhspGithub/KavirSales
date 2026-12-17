@@ -20,7 +20,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: KavirSales-Windows-x64-EXE-Localhost
-          path: dist/KavirSales-v4/
+          path: dist/KavirSales-v5/
           if-no-files-found: error
       - name: Windows installer
         run: |

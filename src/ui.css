@@ -286,3 +286,22 @@ form p {
   max-height: 120px;
   overflow: auto;
 }
+.confirmed,
+.failed,
+.uncertain {
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 5px;
+}
+.confirmed {
+  color: #05603a;
+  background: #dcfce7;
+}
+.failed {
+  color: #a11623;
+  background: #ffe4e6;
+}
+.uncertain {
+  color: #854500;
+  background: #fff2c7;
+}

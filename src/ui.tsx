@@ -22,7 +22,7 @@ import "@fontsource/vazirmatn/arabic-400.css";
 import "@fontsource/vazirmatn/arabic-700.css";
 import "./ui.css";
 import type { Account } from "./shop";
-import { scheduleStart } from "./shop";
+import { scheduleStart, tone } from "./shop";
 type Row = Account & {
   phase: string;
   armed: string;
@@ -195,6 +195,7 @@ function Dashboard() {
       </main>
     );
   const { jobs, logs } = data;
+  const planned = scheduleStart(now, startTime);
   const count = jobs.filter((j) => j.armed).length;
   const close = () => {
     schedule(null);
@@ -331,9 +332,7 @@ function Dashboard() {
                   </small>
                 </div>
                 <div>
-                  <b className={j.stock === "موجود" ? "green" : ""}>
-                    {j.stock}
-                  </b>
+                  <b className={tone(j.stock)}>{j.stock}</b>
                   <small>آخرین بررسی {j.last ? clock(j.last) : "—"}</small>
                 </div>
                 <div>
@@ -343,14 +342,16 @@ function Dashboard() {
                         ? "شروع " + clock(j.start)
                         : "تا " + clock(j.end)
                       : j.lock
-                        ? "قفل سبد"
+                        ? "جلوگیری از تکرار"
                         : !j.configured
                           ? "تکمیل مشخصات"
                           : j.hasCode
                             ? "کد آماده است"
                             : "غیرفعال"}
                   </b>
-                  <small>{j.lock || j.phase}</small>
+                  <small className={tone(j.busy ? j.phase : j.lock || j.phase)}>
+                    {j.busy ? j.phase : j.lock || j.phase}
+                  </small>
                 </div>
               </div>
               <div className="actions">
@@ -378,12 +379,12 @@ function Dashboard() {
                     disabled={j.busy}
                     onClick={() =>
                       confirm(
-                        "سبد و سفارش‌های قبلی را بررسی کرده‌اید؟ باز کردن قفل امکان اقدام دوباره را می‌دهد.",
+                        "این قفل فقط جلوی افزودن دوباره توسط برنامه را می‌گیرد. برداشتن آن سبد سایت را تغییر نمی‌دهد. سبد و سفارش قبلی را بررسی کرده‌اید و قصد تلاش دوباره دارید؟",
                       ) && run("reset", { id: j.id })
                     }
                   >
                     <LockKeyhole />
-                    باز کردن قفل
+                    رفع قفل تکرار
                   </button>
                 ) : (
                   <button
@@ -453,7 +454,7 @@ function Dashboard() {
                 · {clock(l.t)}
               </time>
               <b>{l.name}</b>
-              {l.msg}
+              <span className={tone(l.msg)}>{l.msg}</span>
             </div>
           ))
         ) : (
@@ -589,8 +590,10 @@ function Dashboard() {
                   />
                 </label>
                 <p>
-                  ورود از دو دقیقه قبل آغاز می‌شود. پس از افزودن به سبد، تعداد
-                  درخواستی در صورت امکان تنظیم می‌شود. ادامه و پرداخت با شماست.
+                  آماده‌سازی از {clock(Math.max(now, planned - 120000))} • پایش
+                  از {clock(planned)} تا {clock(planned + minutes * 60000)} به
+                  وقت تهران. مدت پایش از زمان شروع حساب می‌شود. پس از افزودن،
+                  پایش همان حساب متوقف می‌شود. ادامه و پرداخت دستی است.
                 </p>
                 <button
                   type="button"

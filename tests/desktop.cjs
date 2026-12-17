@@ -6,7 +6,7 @@ const assert = require("node:assert/strict");
   const data = fs.mkdtempSync(path.resolve("dist", "smoke-"));
   const start = () =>
     _electron.launch({
-      executablePath: path.resolve("dist/KavirSales-v4/KavirSales.exe"),
+      executablePath: path.resolve("dist/KavirSales-v5/KavirSales.exe"),
       args: ["--user-data-dir=" + data],
       timeout: 15000,
     });
