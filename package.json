@@ -8,7 +8,7 @@
     "web": "npm run build && electron . --web",
     "build": "node build.cjs",
     "start": "npm run build && electron .",
-    "test": "npm run build && node --test tests/*.test.cjs",
+    "test": "npm run build && node --test --test-concurrency=1 tests/*.test.cjs",
     "package": "npm run build && node pack.cjs"
   },
   "dependencies": {

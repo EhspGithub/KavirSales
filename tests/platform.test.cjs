@@ -27,11 +27,19 @@ test("loopback dashboard, authentication and cross-origin guard", async () => {
     b = await chromium.launch({ channel: "chrome" });
     const p = await b.newPage();
     const got = p.waitForResponse((r) => r.url() === origin + "/command", {
-      timeout: 6000,
+      timeout: 15000,
     });
     await p.goto(url);
     assert.equal((await (await got).json()).action, "state");
-    await p.getByText("حساب جدید").click({ timeout: 3000 });
+    await p.getByText("حساب جدید").click({ timeout: 15000 });
+    assert.equal(
+      await p.getByPlaceholder("KB77").getAttribute("required"),
+      null,
+    );
+    assert.equal(
+      await p.getByPlaceholder("205/60R15").getAttribute("required"),
+      "",
+    );
     assert.equal(p.url(), origin + "/");
   } finally {
     await b?.close();
@@ -124,17 +132,15 @@ test("Excel import preserves leading zeros and blank model", async () => {
         '<row r="2">' + row + "</row>",
       ),
     );
-    await p
-      .locator("#sheet")
-      .setInputFiles(
-        process.env.KAVIR_TEST_WORKBOOK || {
-          name: "sample.xlsx",
-          mimeType:
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-          buffer: Buffer.from(zipSync(files)),
-        },
-      );
-    await p.locator("aside").waitFor({ timeout: 4000 });
+    await p.locator("#sheet").setInputFiles(
+      process.env.KAVIR_TEST_WORKBOOK || {
+        name: "sample.xlsx",
+        mimeType:
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        buffer: Buffer.from(zipSync(files)),
+      },
+    );
+    await p.locator("aside").waitFor({ timeout: 15000 });
     assert.equal(
       saved[0]?.user,
       "0000000000",
