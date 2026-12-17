@@ -30,6 +30,7 @@ import {
   type Account,
 } from "./shop";
 
+import { pageWatchStart, watchPhase } from "./timing";
 type Job = Account & {
   phase: string;
   last: string;
@@ -364,8 +365,8 @@ function active(j: Job, run: number) {
   return (
     j.run === run &&
     !!j.armed &&
-    Date.now() >= j.start &&
-    Date.now() < j.end &&
+    !j.preview &&
+    watchPhase(Date.now(), j.start, j.end) !== "idle" &&
     !j.lock
   );
 }
@@ -437,6 +438,10 @@ async function prepare(j: Job) {
       const wake = () => {
         if (valid() && !j.busy && active(j, run)) void monitor(j);
       };
+      // Wake on both boundaries. The normal tick and observer recheck the same guards.
+      const early = pageWatchStart(j.start);
+      if (Date.now() < j.start)
+        setTimeout(wake, Math.max(0, early - Date.now()));
       setTimeout(wake, Math.max(0, j.start - Date.now()));
     }
     j.stock = result.status;
@@ -490,6 +495,11 @@ async function monitor(j: Job) {
       log(j, "وضعیت • " + result.status);
     }
     if (result.status !== "موجود") {
+      // No stock request, cooldown change or global slot consumption before release.
+      if (watchPhase(Date.now(), j.start, j.end) !== "refresh") {
+        j.phase = "پایش زودهنگام صفحه • " + result.status;
+        return;
+      }
       const enabled = await refreshButton(p).isEnabled({ timeout: 800 });
       if (!active(j, run)) return;
       if (!enabled) {
@@ -498,6 +508,7 @@ async function monitor(j: Job) {
       }
       if (j.gate === "unknown" || Date.now() < nextRequest) return;
       const started = Date.now();
+      if (watchPhase(started, j.start, j.end) !== "refresh") return;
       nextRequest = started + 1000;
       j.next = started;
       j.gate = "unknown";

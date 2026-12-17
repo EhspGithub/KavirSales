@@ -23,6 +23,16 @@ public class DashboardTest {
         fail("Missing UI state: "+js);
     }
 
+    @Test public void earlyWindowDoesNotSpendRefresh(){
+        long start=120000L,end=start+60000L;
+        assertEquals(1L,Main.watchDelay(start-10001L,start));
+        assertEquals(0L,Main.watchDelay(start-10000L,start));
+        assertFalse(Main.canRefresh(start-10000L,start,end));
+        assertFalse(Main.canRefresh(start-1L,start,end));
+        assertTrue(Main.canRefresh(start,start,end));
+        assertFalse(Main.canRefresh(end,start,end));
+    }
+
     @Test public void localDashboardAndCompletion() throws Exception {
         try(ActivityScenario<Main> a=ActivityScenario.launch(Main.class)){
             waitFor(a,"!!window.KavirMobile && !!document.querySelector('.intro')");

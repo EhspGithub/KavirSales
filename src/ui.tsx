@@ -22,6 +22,7 @@ import "@fontsource/vazirmatn/arabic-400.css";
 import "@fontsource/vazirmatn/arabic-700.css";
 import "./ui.css";
 import type { Account } from "./shop";
+import { pageWatchStart } from "./timing";
 import { scheduleStart, tone } from "./shop";
 type Row = Account & {
   phase: string;
@@ -490,7 +491,9 @@ function Dashboard() {
                       ? "خرید تکمیل شد"
                       : j.armed
                         ? now < j.start
-                          ? "شروع " + clock(j.start)
+                          ? now < pageWatchStart(j.start)
+                            ? "پایش از " + clock(pageWatchStart(j.start))
+                            : "تا عرضه • " + clock(j.start)
                           : "تا " + clock(j.end)
                         : j.lock
                           ? "جلوگیری از تکرار"
@@ -764,7 +767,7 @@ function Dashboard() {
                   </p>
                 ))}
                 <label>
-                  زمان شروع به وقت تهران • خالی برای همین حالا
+                  زمان عرضه به وقت تهران • خالی برای همین حالا
                   <input
                     type="time"
                     value={startTime}
@@ -795,9 +798,13 @@ function Dashboard() {
                 </label>
                 <p>
                   آماده‌سازی از {clock(Math.max(now, planned - 120000))} • پایش
-                  از {clock(planned)} تا {clock(planned + minutes * 60000)} به
-                  وقت تهران. مدت پایش از زمان شروع حساب می‌شود. پس از افزودن،
-                  پایش همان حساب متوقف می‌شود. ادامه و پرداخت دستی است.
+                  صفحه و امکان افزودن از{" "}
+                  {clock(Math.max(now, pageWatchStart(planned)))} • به‌روزرسانی
+                  مجاز از {clock(planned)} تا {clock(planned + minutes * 60000)}{" "}
+                  به وقت تهران.
+                  {startTime &&
+                    " در ۱۰ ثانیهٔ پیش از عرضه، برنامه فقط تغییرات روی صفحه را دنبال می‌کند و دکمهٔ به‌روزرسانی را نمی‌زند."}{" "}
+                  مدت پایش از زمان عرضه حساب می‌شود. پرداخت دستی است.
                 </p>
                 {!mobile && (
                   <button

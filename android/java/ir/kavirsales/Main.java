@@ -23,6 +23,12 @@ public class Main extends Activity {
     final ArrayList<JSONObject> logs=new ArrayList<>();
     String login,script,cart,outcome;
     long nextRefresh;
+    static long watchDelay(long now,long start) {
+        return Math.max(0,start-10000L-now);
+    }
+    static boolean canRefresh(long now,long start,long end) {
+        return now>=start && now<end;
+    }
     SharedPreferences registry;
     boolean clearing;
     String asset(String name)throws Exception{
@@ -191,7 +197,7 @@ public class Main extends Activity {
                 batch.add(o);names+="\n"+o.summary();
             }
             if(batch.isEmpty()){message("ابتدا حساب را تنظیم و قفل قبلی را بررسی کنید");return;}
-            new AlertDialog.Builder(this).setMessage("ورود و افزودن مجاز به سبد با تعداد انتخابی در محدوده مجاز؟ پرداخت دستی است. برنامه را باز نگه دارید. ورود از دو دقیقه زودتر آغاز می‌شود. مدت پایش از ساعت شروع حساب می‌شود."+names)
+            new AlertDialog.Builder(this).setMessage("ورود و افزودن مجاز به سبد با تعداد انتخابی در محدوده مجاز؟ پرداخت دستی است. برنامه را باز نگه دارید. ورود از دو دقیقه زودتر آغاز می‌شود. پایش صفحه و امکان افزودن از ۱۰ ثانیه قبل آغاز می‌شود. به‌روزرسانی و محاسبه مدت از ساعت عرضه است."+names)
             .setPositiveButton("شروع",(d,i)->{for(Order o:batch)o.begin(start,start+count*60000L);})
             .setNegativeButton("انصراف",null).show();
         }catch(Exception e){message("زمان مثل ۱۴:۳۰ و مدت از ۱ تا ۱۴۴۰ دقیقه");}
@@ -343,9 +349,11 @@ public class Main extends Activity {
         long now=System.currentTimeMillis();
         if(now>=end){stop("پایان پایش");return;}
         if(!listing.equals(web.getUrl())){stop("صفحه انتخاب محصول را باز کنید");return;}
-        if(now<start&&!mode.equals("check")){
-            web.postDelayed(()->step(id,"poll"),Math.min(1000,start-now));return;
+        long delay=watchDelay(now,start);
+        if(delay>0&&!mode.equals("check")){
+            web.postDelayed(()->step(id,"poll"),Math.min(1000,delay));return;
         }
+        if(mode.equals("refresh")&&!canRefresh(now,start,end)){step(id,"poll");return;}
         web.evaluateJavascript(script+args+JSONObject.quote(mode)+")",raw->{
             if(!armed||generation!=id)return;
             String value=raw==null?"":raw.replace("\"","");
@@ -377,11 +385,12 @@ public class Main extends Activity {
                 case "refresh":waiting=true;sawLock=false;status.setText("بروزرسانی ارسال شد");break;
                 case "wait":sawLock=true;status.setText(summary()+" • "+stock+" • انتظار برای سایت");recordStatus();break;
                 case "open":
-                    if((!waiting||sawLock)&&System.currentTimeMillis()>=nextRefresh){nextRefresh=System.currentTimeMillis()+1000;step(id,"refresh");return;}
+                    if(canRefresh(System.currentTimeMillis(),start,end)&&(!waiting||sawLock)&&System.currentTimeMillis()>=nextRefresh){nextRefresh=System.currentTimeMillis()+1000;step(id,"refresh");return;}
                     status.setText(summary()+" • "+stock+" • ادامه پایش");recordStatus();break;
                 default:stop("تطبیق ممکن نیست. صفحه، مدل و سبد را بررسی کنید");return;
             }
-            web.postDelayed(()->step(id,"poll"),100);
+            long remaining=start-System.currentTimeMillis();
+            web.postDelayed(()->step(id,"poll"),remaining>0?Math.min(100,remaining):100);
         });
     }
 
