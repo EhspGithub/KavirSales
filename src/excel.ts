@@ -66,6 +66,7 @@ export async function readOrders(file: File) {
     ),
     size = col("سایز", "سایزتایر", "SIZE"),
     model = col("مدل", "کدگل", "MODEL"),
+    group = col("گروه", "نامگروه", "GROUP"),
     qty = col("تعداد", "تعدادحلقه", "QTY");
   if (!name || !user || !size)
     throw Error(
@@ -79,6 +80,7 @@ export async function readOrders(file: File) {
     const data = {
       name: [v[name], v[family]].filter(Boolean).join(" "),
       user: id,
+      ...(v[group] ? { group: v[group] } : {}),
       code: v[pass] || "",
       size: normalize(v[size] || ""),
       model: v[model] || "",

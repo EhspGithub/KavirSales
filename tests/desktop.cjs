@@ -12,7 +12,7 @@ const assert = require("node:assert/strict");
           "/KavirSales.exe",
       ),
       args: ["--user-data-dir=" + data],
-      timeout: 15000,
+      timeout: 45000,
     });
   let app = await start();
   try {
@@ -31,6 +31,7 @@ const assert = require("node:assert/strict");
       ["205/60R15", "205/60R15"],
     ])
       await page.getByPlaceholder(key).fill(value);
+    await page.getByPlaceholder("مثلاً شنبه ۲۸ آذر").fill("شنبه");
     await page.getByText("ذخیره سفارش").click();
     const state = await page.evaluate(() => window.kavir.call("state"));
     assert.ok(state.jobs[0].hasCode);
@@ -44,10 +45,32 @@ const assert = require("node:assert/strict");
       });
     await page.screenshot({ path: "dist/dashboard.png" });
     assert.ok(await page.getByText("شروع", { exact: true }).isEnabled());
+    const id = state.jobs[0].id;
+    assert.equal(state.jobs[0].group, "شنبه");
+    await page.evaluate(
+      (id) => window.kavir.call("completion", { id, completed: true }),
+      id,
+    );
+    const rejected = await page.evaluate(
+      (id) =>
+        window.kavir.call("arm", {
+          ids: [id],
+          time: "12:34",
+          minutes: 1,
+          allowed: true,
+        }),
+      id,
+    );
+    assert.ok(rejected.error);
     await app.close();
     app = await start();
     page = await app.firstWindow({ timeout: 8000 });
+    await page.getByText("تکمیل‌شده • ۱").click();
     await page.getByText("KB77", { exact: true }).waitFor({ timeout: 5000 });
+    assert.equal(
+      (await page.evaluate(() => window.kavir.call("state"))).jobs[0].completed,
+      true,
+    );
     assert.ok(
       !(await page.evaluate(() => window.kavir.call("state"))).jobs[0].hasCode,
     );

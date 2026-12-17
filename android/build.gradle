@@ -8,6 +8,7 @@ android {
   applicationId 'ir.kavirsales'
   minSdk 28
   targetSdk 35
+  testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
   versionCode (parts[0]*10000 + parts[1]*100 + parts[2])
   versionName releaseVersion
  }
@@ -15,14 +16,23 @@ android {
  sourceSets.main {
    manifest.srcFile 'AndroidManifest.xml'
    java.srcDirs=['java']
-   assets.srcDirs=['assets','generated']
+   assets.srcDirs=['assets','generated/scripts','generated/ui']
  }
  buildTypes.release { signingConfig signingConfigs.debug }
 }
-dependencies { implementation 'androidx.webkit:webkit:1.12.1' }
+dependencies {
+ implementation 'androidx.webkit:webkit:1.12.1'
+ androidTestImplementation 'androidx.test:runner:1.6.2'
+ androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+}
 tasks.register('loginAsset',Copy) {
  from('../src/login.js','../src/cart.js','../src/outcome.js')
- into('generated')
+ into('generated/scripts')
  filter { line -> line.replace('module.exports = ', '') }
 }
-preBuild.dependsOn loginAsset
+tasks.register('dashboard', Sync) {
+ from('../out') { include 'index.html','ui.js','ui.css','*.woff','*.woff2' }
+ into('generated/ui/dashboard')
+ doFirst { if (!file('../out/ui.js').exists()) throw new GradleException('Run npm run build first') }
+}
+preBuild.dependsOn loginAsset, dashboard

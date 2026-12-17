@@ -3,7 +3,13 @@ export const origin = "https://kavirtire.ir";
 export const listing = origin + "/esale/products";
 export const checkout = origin + "/esale/payment";
 export type Choice = { model: string; size: string };
-export type Account = Choice & { id: string; name: string; qty: number };
+export type Account = Choice & {
+  group?: string;
+  completed?: boolean;
+  id: string;
+  name: string;
+  qty: number;
+};
 export function normalize(s: string) {
   return s
     .normalize("NFKC")

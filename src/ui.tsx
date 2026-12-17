@@ -45,6 +45,7 @@ type Data = {
 const empty = {
   id: "",
   name: "",
+  group: "",
   model: "",
   size: "",
   qty: 0,
@@ -58,7 +59,25 @@ const clock = (d: string | number) =>
   });
 const fa = (n: number) => n.toLocaleString("fa-IR");
 declare const __VERSION__: string;
-const desktop = (window as any).kavir;
+const mobile = (window as any).KavirMobile;
+const desktop = (window as any).kavir ?? (mobile && mobileApi());
+function mobileApi() {
+  let next = 0;
+  const callbacks = new Map<number, (value: any) => void>();
+  mobile.onmessage = (event: MessageEvent) => {
+    const { id, result } = JSON.parse(event.data);
+    callbacks.get(id)?.(result);
+    callbacks.delete(id);
+  };
+  return {
+    call: (action: string, input = {}) =>
+      new Promise<any>((resolve) => {
+        const id = ++next;
+        callbacks.set(id, resolve);
+        mobile.postMessage(JSON.stringify({ id, action, input }));
+      }),
+  };
+}
 if (!desktop && location.hash) {
   sessionStorage.setItem("key", location.hash.slice(1));
   history.replaceState(null, "", "/");
@@ -89,6 +108,10 @@ function Dashboard() {
     [minutes, duration] = useState(15),
     [startTime, choose] = useState(""),
     [error, warn] = useState("");
+  const [archive, setArchive] = useState(false),
+    [filter, setFilter] = useState("*"),
+    [selecting, pick] = useState(false),
+    [ids, mark] = useState<string[]>([]);
   const [disconnected, setDisconnected] = useState(false);
   const [page, go] = useState(0),
     [importing, setImporting] = useState(false),
@@ -155,6 +178,10 @@ function Dashboard() {
       warn(result.error);
       return;
     }
+    if (action === "save") {
+      setArchive(false);
+      setFilter("*");
+    }
     if (action === "save" || action === "arm") {
       form(null);
       schedule(null);
@@ -196,9 +223,28 @@ function Dashboard() {
       </main>
     );
   const { jobs, logs } = data;
+  const groups = Array.from(new Set(jobs.map((j) => j.group || "")));
+  const visible = jobs.filter(
+    (j) =>
+      !!j.completed === archive &&
+      (filter === "*" || filter === "g" + (j.group || "")),
+  );
+  const available = jobs.filter(
+    (j) => !j.completed && j.configured && !j.armed && !j.busy && !j.lock,
+  );
+  const selected = available.filter((j) => ids.includes(j.id));
+  const toggle = (rows: Row[]) => {
+    const all = rows.every((j) => ids.includes(j.id));
+    mark(
+      all
+        ? ids.filter((id) => !rows.some((r) => r.id === id))
+        : [...new Set([...ids, ...rows.map((j) => j.id)])],
+    );
+  };
   const planned = scheduleStart(now, startTime);
   const count = jobs.filter((j) => j.armed).length;
   const close = () => {
+    pick(false);
     schedule(null);
     form(null);
     warn("");
@@ -212,7 +258,7 @@ function Dashboard() {
             v{__VERSION__}
           </b>
         </div>
-        {(desktop || (data as any).tauri) && (
+        {((!mobile && desktop) || (data as any).tauri) && (
           <button onClick={() => run("web")}>
             <ExternalLink />
             در مرورگر
@@ -229,16 +275,18 @@ function Dashboard() {
         </div>
         <div className="actions">
           <button
-            disabled={
-              !jobs.some((j) => j.configured && !j.armed && !j.busy && !j.lock)
-            }
-            onClick={() =>
-              schedule(
-                jobs.filter(
-                  (j) => j.configured && !j.armed && !j.busy && !j.lock,
-                ),
-              )
-            }
+            disabled={!available.length}
+            onClick={() => {
+              warn("");
+              mark(
+                filter === "*"
+                  ? []
+                  : available
+                      .filter((j) => "g" + (j.group || "") === filter)
+                      .map((j) => j.id),
+              );
+              pick(true);
+            }}
           >
             <Play />
             شروع گروهی
@@ -267,7 +315,7 @@ function Dashboard() {
             className="primary"
             onClick={() => {
               warn("");
-              form(empty);
+              form({ ...empty, group: filter === "*" ? "" : filter.slice(1) });
             }}
           >
             <Plus />
@@ -299,6 +347,96 @@ function Dashboard() {
           </div>
         ))}
       </div>
+      {jobs.length > 0 && (
+        <div className="filters">
+          <button aria-pressed={!archive} onClick={() => setArchive(false)}>
+            در فهرست • {fa(jobs.filter((j) => !j.completed).length)}
+          </button>
+          <button aria-pressed={archive} onClick={() => setArchive(true)}>
+            تکمیل‌شده • {fa(jobs.filter((j) => j.completed).length)}
+          </button>
+          <select
+            aria-label="فیلتر گروه"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          >
+            <option value="*">همه گروه‌ها</option>
+            {groups.map((g) => (
+              <option key={g} value={"g" + g}>
+                {g || "بدون گروه"}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+      {selecting && (
+        <div className="overlay">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (selected.length) {
+                pick(false);
+                schedule(selected);
+              }
+            }}
+          >
+            <h2>
+              انتخاب حساب‌ها
+              <button aria-label="بستن" type="button" onClick={close}>
+                <X />
+              </button>
+            </h2>
+            <p>
+              یک یا چند گروه را انتخاب کنید. می‌توانید افراد هر گروه را جداگانه
+              تغییر دهید. حساب‌های قفل‌شده، در حال اجرا و تکمیل‌شده کنار گذاشته
+              می‌شوند.
+            </p>
+            <button type="button" onClick={() => toggle(available)}>
+              {selected.length === available.length
+                ? "پاک کردن انتخاب"
+                : "انتخاب همه"}
+            </button>
+            {groups.map((g) => {
+              const rows = available.filter((j) => (j.group || "") === g);
+              const n = rows.filter((j) => ids.includes(j.id)).length;
+              return rows.length ? (
+                <section className="batch" key={g}>
+                  <label>
+                    <input
+                      type="checkbox"
+                      ref={(el) => {
+                        if (el) el.indeterminate = n > 0 && n < rows.length;
+                      }}
+                      checked={n === rows.length}
+                      onChange={() => toggle(rows)}
+                    />
+                    {g || "بدون گروه"}{" "}
+                    <small>
+                      {fa(n)} از {fa(rows.length)}
+                    </small>
+                  </label>
+                  {rows.map((j) => (
+                    <label key={j.id}>
+                      <input
+                        type="checkbox"
+                        checked={ids.includes(j.id)}
+                        onChange={() => toggle([j])}
+                      />
+                      {j.name}
+                      <small dir="ltr">
+                        {j.model} {j.size}
+                      </small>
+                    </label>
+                  ))}
+                </section>
+              ) : null;
+            })}
+            <button className="primary sticky" disabled={!selected.length}>
+              ادامه با {fa(selected.length)} حساب
+            </button>
+          </form>
+        </div>
+      )}
       {error && !edit && !arm && <aside onClick={close}>{error} ×</aside>}
       <article>
         {!jobs.length ? (
@@ -309,17 +447,24 @@ function Dashboard() {
               برای هر حساب، نام و نام خانوادگی، کد ملی، کد روزانه، طرح گل و سایز
               تایر را ثبت کنید.
             </p>
-            <button onClick={() => form(empty)}>
+            <button
+              onClick={() =>
+                form({ ...empty, group: filter === "*" ? "" : filter.slice(1) })
+              }
+            >
               <Plus />
               افزودن حساب
             </button>
           </div>
+        ) : !visible.length ? (
+          <p className="empty">حسابی در این بخش نیست.</p>
         ) : (
-          jobs.map((j) => (
+          visible.map((j) => (
             <div key={j.id} className="job">
               <div className="summary">
                 <div>
                   <h2>{j.name}</h2>
+                  <span className="tag">{j.group || "بدون گروه"}</span>
                   <small>
                     {j.online
                       ? "صفحه خرید باز است"
@@ -341,17 +486,19 @@ function Dashboard() {
                 </div>
                 <div>
                   <b className={j.armed ? "green" : ""}>
-                    {j.armed
-                      ? now < j.start
-                        ? "شروع " + clock(j.start)
-                        : "تا " + clock(j.end)
-                      : j.lock
-                        ? "جلوگیری از تکرار"
-                        : !j.configured
-                          ? "تکمیل مشخصات"
-                          : j.hasCode
-                            ? "کد آماده است"
-                            : "غیرفعال"}
+                    {j.completed
+                      ? "خرید تکمیل شد"
+                      : j.armed
+                        ? now < j.start
+                          ? "شروع " + clock(j.start)
+                          : "تا " + clock(j.end)
+                        : j.lock
+                          ? "جلوگیری از تکرار"
+                          : !j.configured
+                            ? "تکمیل مشخصات"
+                            : j.hasCode
+                              ? "کد آماده است"
+                              : "غیرفعال"}
                   </b>
                   <small className={tone(j.busy ? j.phase : j.lock || j.phase)}>
                     {j.busy ? j.phase : j.lock || j.phase}
@@ -361,55 +508,89 @@ function Dashboard() {
               <div className="actions">
                 <button onClick={() => run("open", { id: j.id })}>
                   <ExternalLink />
-                  {j.opened ? "نمایش مرورگر" : "ورود در Chrome"}
+                  {j.opened
+                    ? "نمایش مرورگر"
+                    : mobile
+                      ? "نمایش سایت"
+                      : "ورود در Chrome"}
                 </button>
-                <button
-                  disabled={!j.online || !!j.armed || j.busy || !!j.lock}
-                  onClick={() => run("check", { id: j.id })}
-                >
-                  <ScanSearch />
-                  تطبیق صفحه
-                </button>
-                {j.armed ? (
-                  <button
-                    className="stop"
-                    onClick={() => run("stop", { id: j.id })}
-                  >
-                    <Square />
-                    توقف
-                  </button>
-                ) : j.lock ? (
-                  <button
-                    disabled={j.busy}
-                    onClick={() =>
-                      confirm(
-                        "این قفل فقط جلوی افزودن دوباره توسط برنامه را می‌گیرد. برداشتن آن سبد سایت را تغییر نمی‌دهد. سبد و سفارش قبلی را بررسی کرده‌اید و قصد تلاش دوباره دارید؟",
-                      ) && run("reset", { id: j.id })
-                    }
-                  >
-                    <LockKeyhole />
-                    رفع قفل تکرار
-                  </button>
-                ) : (
-                  <button
-                    className="primary"
-                    disabled={!j.configured || j.busy}
-                    onClick={() => {
-                      warn("");
-                      schedule([j]);
-                    }}
-                  >
-                    <Play />
-                    شروع
-                  </button>
+                {!j.completed && (
+                  <>
+                    {" "}
+                    {!mobile && (
+                      <button
+                        disabled={!j.online || !!j.armed || j.busy || !!j.lock}
+                        onClick={() => run("check", { id: j.id })}
+                      >
+                        <ScanSearch />
+                        تطبیق صفحه
+                      </button>
+                    )}
+                    {j.armed ? (
+                      <button
+                        className="stop"
+                        onClick={() => run("stop", { id: j.id })}
+                      >
+                        <Square />
+                        توقف
+                      </button>
+                    ) : j.lock ? (
+                      <button
+                        disabled={j.busy}
+                        onClick={() =>
+                          confirm(
+                            "این قفل فقط جلوی افزودن دوباره توسط برنامه را می‌گیرد. برداشتن آن سبد سایت را تغییر نمی‌دهد. سبد و سفارش قبلی را بررسی کرده‌اید و قصد تلاش دوباره دارید؟",
+                          ) && run("reset", { id: j.id })
+                        }
+                      >
+                        <LockKeyhole />
+                        رفع قفل تکرار
+                      </button>
+                    ) : (
+                      <button
+                        className="primary"
+                        disabled={!j.configured || j.busy}
+                        onClick={() => {
+                          warn("");
+                          schedule([j]);
+                        }}
+                      >
+                        <Play />
+                        شروع
+                      </button>
+                    )}
+                  </>
                 )}
+                <button
+                  className="complete"
+                  disabled={!!j.armed || j.busy}
+                  onClick={() =>
+                    confirm(
+                      j.completed
+                        ? "حساب به فهرست برگردد؟ قفل سبد تغییری نمی‌کند."
+                        : "خرید این فرد تمام شده است؟ از شروع‌های بعدی کنار گذاشته می‌شود و سبد سایت تغییر نمی‌کند.",
+                    ) &&
+                    run("completion", { id: j.id, completed: !j.completed })
+                  }
+                >
+                  {j.completed ? "بازگشت به فهرست" : "اتمام خرید"}
+                </button>
                 <span />
                 <button
                   title="ویرایش"
-                  disabled={!!j.armed || j.busy || !!j.lock}
+                  disabled={j.completed || !!j.armed || j.busy || !!j.lock}
                   onClick={() => {
                     warn("");
-                    form({ ...j, user: "", code: "" });
+                    form({
+                      id: j.id,
+                      name: j.name,
+                      group: j.group || "",
+                      qty: j.qty,
+                      model: j.model,
+                      size: j.size,
+                      user: "",
+                      code: "",
+                    });
                   }}
                 >
                   <Pencil />
@@ -431,6 +612,8 @@ function Dashboard() {
         )}
       </article>
       <p className="tip">
+        {mobile &&
+          "در گوشی هنگام پایش برنامه را باز نگه دارید. حداکثر دو حساب هم‌زمان با WebView چندپروفایلی. "}
         با شروع، مرورگر هر حساب خودکار باز می‌شود. در صورت درخواست تأیید دستی،
         همان پنجره را بررسی کنید.
       </p>
@@ -534,6 +717,21 @@ function Dashboard() {
                   </label>
                 ))}
                 <label>
+                  گروه • اختیاری
+                  <input
+                    list="groups"
+                    placeholder="مثلاً شنبه ۲۸ آذر"
+                    maxLength={50}
+                    value={edit.group}
+                    onChange={(e) => form({ ...edit, group: e.target.value })}
+                  />
+                  <datalist id="groups">
+                    {groups.filter(Boolean).map((g) => (
+                      <option key={g} value={g} />
+                    ))}
+                  </datalist>
+                </label>
+                <label>
                   تعداد در سبد • در محدوده مجاز سایت
                   <select
                     value={edit.qty}
@@ -549,7 +747,9 @@ function Dashboard() {
                 </label>
                 <p>
                   کد روزانه فقط در حافظه برنامه تا زمان استفاده نگهداری می‌شود.
-                  کد ملی و نشست روی ویندوز رمزگذاری می‌شوند.
+                  {mobile
+                    ? "کد ملی با کلید دستگاه محافظت می‌شود. هنگام پایش برنامه را باز نگه دارید."
+                    : "کد ملی و نشست روی ویندوز رمزگذاری می‌شوند."}
                 </p>
               </>
             ) : (
@@ -599,28 +799,29 @@ function Dashboard() {
                   وقت تهران. مدت پایش از زمان شروع حساب می‌شود. پس از افزودن،
                   پایش همان حساب متوقف می‌شود. ادامه و پرداخت دستی است.
                 </p>
-                <button
-                  type="button"
-                  onClick={() =>
-                    confirm(
-                      "ورود و تطبیق همین حالا با اجازه صاحب حساب، بدون افزودن به سبد انجام شود؟",
-                    ) &&
-                    run("arm", {
-                      ids: arm?.map((j) => j.id),
-                      preview: true,
-                      minutes: 5,
-                      allowed: true,
-                    })
-                  }
-                >
-                  <ScanSearch />
-                  فقط آزمایش ورود و تطبیق
-                </button>
+                {!mobile && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      confirm(
+                        "ورود و تطبیق همین حالا با اجازه صاحب حساب، بدون افزودن به سبد انجام شود؟",
+                      ) &&
+                      run("arm", {
+                        ids: arm?.map((j) => j.id),
+                        preview: true,
+                        minutes: 5,
+                        allowed: true,
+                      })
+                    }
+                  >
+                    <ScanSearch />
+                    فقط آزمایش ورود و تطبیق
+                  </button>
+                )}
                 <label className="agree">
                   <input type="checkbox" required />
                   اجازه پایش و افزودن به سبد برای این حساب‌ها را طبق شرایط
-                  فروشگاه دارم و با ذخیره رمزگذاری‌شده نشست ورود روی این دستگاه
-                  موافقم.
+                  فروشگاه دارم و با ذخیره نشست ورود روی این دستگاه موافقم.
                 </label>
               </>
             )}

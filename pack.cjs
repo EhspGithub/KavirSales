@@ -4,7 +4,12 @@ if (process.platform !== "win32" || process.arch !== "x64")
   throw Error("Windows x64 required");
 const folder = "dist/KavirSales-v" + require("./package.json").version;
 const dst = folder + "/resources/app";
-fs.cpSync(path.dirname(require("electron")), folder, { recursive: true });
+fs.cpSync(path.dirname(require("electron")), folder, {
+  recursive: true,
+  filter: (file) =>
+    path.basename(path.dirname(file)) !== "locales" ||
+    /^(en-US|fa)\.pak$/.test(path.basename(file)),
+});
 fs.copyFileSync("Localhost.cmd", folder + "/Localhost.cmd");
 fs.copyFileSync(
   "KavirSales-template.xlsx",

@@ -169,7 +169,17 @@ function checkInput(x: any): Account {
   )
     throw Error("input");
 
-  return { name, model, size, qty: x.qty, id: x.id || randomUUID() };
+  const group = String(x.group || "").trim();
+  if (group.length > 50) throw Error("input");
+  return {
+    group,
+    completed: false,
+    name,
+    model,
+    size,
+    qty: x.qty,
+    id: x.id || randomUUID(),
+  };
 }
 function init(a: Account, lock = ""): Job {
   return {
@@ -226,7 +236,13 @@ async function command(action: string, x: any) {
     if (
       !selected.length ||
       selected.some(
-        (j) => !j.configured || j.armed || j.busy || j.opening || j.lock,
+        (j) =>
+          j.completed ||
+          !j.configured ||
+          j.armed ||
+          j.busy ||
+          j.opening ||
+          j.lock,
       )
     )
       throw Error("busy");
@@ -259,6 +275,29 @@ async function command(action: string, x: any) {
   }
   if (action === "open" && j) return open(j);
   if (j && (j.armed || j.busy || j.opening)) throw Error("busy");
+  if (j && action === "completion") {
+    if (typeof x.completed !== "boolean") throw Error("input");
+    db.prepare("UPDATE accounts SET data=? WHERE id=?").run(
+      JSON.stringify({
+        id: j.id,
+        name: j.name,
+        model: j.model,
+        size: j.size,
+        qty: j.qty,
+        group: j.group || "",
+        completed: x.completed,
+      }),
+      j.id,
+    );
+    j.completed = x.completed;
+    if (j.completed) codes.delete(j.id);
+    log(
+      j,
+      j.completed ? "خرید تکمیل شد • خارج از پایش" : "بازگشت به فهرست حساب‌ها",
+    );
+    return;
+  }
+  if (j?.completed && action !== "delete") throw Error("completed");
   if (action === "save") {
     if ((x.id && !j) || j?.lock) throw Error("locked");
     const a = checkInput(x);
@@ -605,6 +644,7 @@ else
         return await command(action, x);
       } catch (e) {
         const msg: Record<string, string> = {
+          completed: "ابتدا حساب را به فهرست فعال برگردانید.",
           duplicate: "کد ملی تکراری است.",
           input: "نام، کد ملی ده رقمی و سایز استاندارد را وارد کنید.",
           match: "یک محصول یکتا پیدا نشد. طرح گل و سایز را بررسی کنید.",

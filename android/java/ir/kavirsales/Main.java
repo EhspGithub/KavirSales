@@ -6,132 +6,175 @@ import android.os.*;
 import android.view.*;
 import android.widget.*;
 import android.webkit.*;
+import android.net.Uri;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import java.util.*;
 import org.json.*;
 
 public class Main extends Activity {
+    LinearLayout root,shop;
     FrameLayout pages;
-    LinearLayout root;
-    EditText time,minutes;
-    ArrayList<Order> orders=new ArrayList<>();
+    WebView dashboard;
+    TextView title;
+    ValueCallback<Uri[]> picker;
+    boolean multi;
+    final ArrayList<Order> orders=new ArrayList<>();
+    final ArrayList<JSONObject> logs=new ArrayList<>();
     String login,script,cart,outcome;
- CharSequence colored(String label,String text){
-    android.text.SpannableString line=new android.text.SpannableString(label+text);
-    int color=text.endsWith("پرداخت دستی")?0xff087040:
-      text.matches(".*(ناموجود|اتمام موجودی|ناموفق|محدودیت|خطا|پیدا نشد).*")?0xffb01627:
-      text.matches(".*(بررسی|تأیید نشد|نامشخص).*")?0xff854500:0xff334155;
-    line.setSpan(new android.text.style.ForegroundColorSpan(color),label.length(),line.length(),33);
-    return line;
- }
- final ArrayList<CharSequence> logs=new ArrayList<>();
- void history(int page){
-   int offset=page*8;
-   TextView list=new TextView(this);list.setTextSize(12);list.setPadding(35,20,35,20);
-   for(CharSequence l:logs.subList(offset,Math.min(offset+8,logs.size()))){list.append(l);list.append("\n\n");}
-   AlertDialog.Builder d=new AlertDialog.Builder(this).setTitle("گزارش • صفحه "+(page+1)).setView(list).setNeutralButton("بستن",null);
-   if(page>0)d.setNegativeButton("قبلی",(a,b)->history(page-1));
-   if(offset+8<logs.size())d.setPositiveButton("بعدی",(a,b)->history(page+1));
-   d.show();
- }
     long nextRefresh;
+    SharedPreferences registry;
+    boolean clearing;
     String asset(String name)throws Exception{
         try(Scanner input=new Scanner(getAssets().open(name),"UTF-8")){
             return "("+input.useDelimiter("\\A").next().trim().replaceFirst(";$","")+")";
         }
     }
-    Button button(LinearLayout bar,String text,View.OnClickListener action){
-        Button b=new Button(this);
-        b.setTextSize(13);b.setText(text);b.setOnClickListener(action);
-        bar.addView(b,new LinearLayout.LayoutParams(0,-2,1));
-        return b;
-    }
-    EditText field(LinearLayout bar,String hint,String value){
-        EditText e=new EditText(this);
-        e.setSingleLine();e.setTextSize(15);e.setSaveEnabled(false);
-        e.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-        e.setHint(hint);e.setText(value);
-        if(bar.getOrientation()==LinearLayout.HORIZONTAL)bar.addView(e,new LinearLayout.LayoutParams(0,-2,1));
-        else bar.addView(e);
-        return e;
-    }
     void message(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
     protected void onCreate(Bundle bundle){
         super.onCreate(bundle);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         try{login=asset("login.js");script=asset("watch.js");cart=asset("cart.js");outcome=asset("outcome.js");}
         catch(Exception e){message("خطای بارگذاری");finish();return;}
         root=new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        root.setFitsSystemWindows(true);root.setPadding(16,16,16,16);
-        TextView heading=new TextView(this);
-        heading.setText("v"+BuildConfig.VERSION_NAME+"   •   کویر   •   زمان تهران (خالی برای شروع فوری)   •   مدت به دقیقه");
-        root.addView(heading);
+        root.setFitsSystemWindows(true);
+        root.setBackgroundColor(0xfff3f6f7);
+        dashboard=new WebView(this);
+        root.addView(dashboard,new LinearLayout.LayoutParams(-1,0,1));
+        shop=new LinearLayout(this);
+        shop.setOrientation(LinearLayout.VERTICAL);
         LinearLayout bar=new LinearLayout(this);
-        time=field(bar,"HH:mm","");
-        minutes=field(bar,"دقیقه","15");
-        button(bar,"شروع همه",v->startOrders(orders));
-        button(bar,"توقف",v->{for(Order o:orders)if(o.armed)o.stop("متوقف شد");});
-        root.addView(bar);
-        LinearLayout tools=new LinearLayout(this);
-        button(tools,"گزارش",v->history(0));
-        button(tools,"ورود از اکسل",v->{
-          if(orders.stream().anyMatch(o->o.armed)){message("ابتدا پایش را متوقف کنید");return;}
-          startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),42);
-        });
-        root.addView(tools);
+        Button back=new Button(this);
+        back.setText("بازگشت به داشبورد");
+        back.setOnClickListener(v->home());
+        bar.addView(back);
+        title=new TextView(this);
+        title.setTextColor(0xff006857);
+        title.setMaxLines(2);
+        bar.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        shop.addView(bar);
         pages=new FrameLayout(this);
-        boolean multi=WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE);
-        for(int i=1;i<=(multi?2:1);i++)orders.add(new Order(i,multi));
-        if(!multi)message("برای دو حساب، Android System WebView را به‌روز کنید");
-        root.addView(pages,new LinearLayout.LayoutParams(-1,0,1));
+        shop.addView(pages,new LinearLayout.LayoutParams(-1,0,1));
+        root.addView(shop,new LinearLayout.LayoutParams(-1,0,1));
+        home();
         setContentView(root);
-        orders.get(0).show();
+        multi=WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE);
+        registry=getSharedPreferences("registry",MODE_PRIVATE);
+        for(int i=1;i<=registry.getInt("last",2);i++)
+            if(!getSharedPreferences("order"+i,MODE_PRIVATE).getString("name","").isEmpty())orders.add(new Order(i));
+        if(!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)){
+            new AlertDialog.Builder(this).setMessage("برای نمایش داشبورد، Android System WebView را به‌روز کنید.").setPositiveButton("بستن",(d,i)->finish()).show();return;
+        }
+        Dashboard.attach(this);
+    }
+    void home(){shop.setVisibility(View.GONE);dashboard.setVisibility(View.VISIBLE);}
+    @Override public void onBackPressed(){
+        if(shop.getVisibility()==View.VISIBLE)home();
+        else super.onBackPressed();
+    }
+    protected void onActivityResult(int request,int result,Intent data){
+        super.onActivityResult(request,result,data);
+        if(request==42&&picker!=null){
+            picker.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result,data));picker=null;
+        }
     }
     String digits(String value){
         StringBuilder out=new StringBuilder();
         for(char c:value.trim().toCharArray())out.append(Character.isDigit(c)?Character.forDigit(Character.digit(c,10),10):c);
         return out.toString();
     }
-    protected void onActivityResult(int request,int result,Intent data){
-        super.onActivityResult(request,result,data);
-        if(request!=42||result!=RESULT_OK||data==null||data.getData()==null)return;
-        new Thread(()->{
-            try{
-                List<String[]> rows=Sheet.read(getContentResolver().openInputStream(data.getData()));
-                runOnUiThread(()->{
-                    ArrayList<Order> free=new ArrayList<>();
-                    HashSet<String> ids=new HashSet<>();
-                    for(Order o:orders){
-                        if(!o.armed&&!o.locked()&&o.user.isEmpty()&&o.name.isEmpty())free.add(o);
-                        ids.add(o.user);
-                    }
-                    if(rows.size()>free.size()){message("تعداد جای خالی "+free.size()+" است. حساب قبلی تغییر نمی‌کند");return;}
-                    for(String[] r:rows){
-                        r[1]=digits(r[1]);r[2]=digits(r[2]);r[3]=digits(r[3]).toUpperCase(Locale.US);r[5]=digits(r[5]);
-                        if(r[0].isEmpty()||!ids.add(r[1])||!r[1].matches("[0-9]{10}")||!r[3].matches("[0-9]{3}/[0-9]{2}R[0-9]{2}")||!r[5].matches("[1-4]?")){message("مشخصات نامعتبر یا تکراری است");return;}
-                    }
-                    new AlertDialog.Builder(this).setMessage("ورود "+rows.size()+" حساب از فایل اکسل؟")
-                    .setNegativeButton("انصراف",null).setPositiveButton("ورود",(d,k)->{
-                        for(int i=0;i<rows.size();i++){
-                            Order o=free.get(i);String[] r=rows.get(i);
-                            if(o.armed||!o.user.isEmpty()||o.locked())continue;
-                            o.name=r[0];o.user=r[1];o.code=r[2];o.size=r[3];o.model=r[4];o.qty=r[5].isEmpty()?0:Integer.parseInt(r[5]);
-                            o.prefs.edit().putString("name",o.name).putString("size",o.size).putString("model",o.model).putInt("qty",o.qty).apply();
-                            o.record("آماده");
-                        }
-                    }).show();
-                });
-            }catch(Exception e){runOnUiThread(()->message("فایل را طبق قالب xlsx و بدون فرمول بسازید"));}
-        }).start();
+    JSONObject reply(String message)throws JSONException{return new JSONObject().put("error",message);}
+    JSONObject command(String action,JSONObject x)throws Exception{
+        JSONObject ok=new JSONObject();
+        if(action.equals("state")){
+            JSONArray rows=new JSONArray();
+            for(Order o:orders)rows.put(o.row());
+            int offset=Math.max(0,x.optInt("page"))*8;
+            int first=Math.min(logs.size(),offset);
+            return ok.put("jobs",rows).put("total",logs.size()).put("logs",new JSONArray(logs.subList(first,Math.min(first+8,logs.size()))));
+        }
+        if(action.equals("arm")){
+            if(!x.optBoolean("allowed")||x.optBoolean("preview"))return reply("تأیید شروع لازم است");
+            List<Order> selected=new ArrayList<>();
+            JSONArray ids=x.getJSONArray("ids");
+            int active=0;
+            for(Order o:orders){
+                if(o.armed)active++;
+                for(int i=0;i<ids.length();i++)if(ids.getString(i).equals(""+o.slot)){
+                    if(o.completed||o.locked()||o.armed||o.user.isEmpty())return reply("وضعیت حساب تغییر کرده است");
+                    selected.add(o);break;
+                }
+            }
+            if(selected.isEmpty()||selected.size()!=ids.length())return reply("انتخاب را بررسی کنید");
+            if(selected.size()+active>(multi?2:1))return reply(multi?"در گوشی حداکثر دو حساب هم‌زمان انتخاب کنید":"این WebView فقط یک حساب هم‌زمان را پشتیبانی می‌کند");
+            for(Order o:selected)o.ensureWeb();
+            startOrders(selected,x.getInt("minutes"),x.optString("time"));
+            return ok;
+        }
+        Order o=null;
+        for(Order item:orders)if((""+item.slot).equals(x.optString("id")))o=item;
+        if(action.equals("stopAll")||action.equals("stop")){
+            for(Order item:orders)if(item.armed&&(action.equals("stopAll")||item==o))item.stop("متوقف شد");
+            return ok;
+        }
+        if(o!=null&&action.equals("open")){
+            o.ensureWeb();o.show();
+            if(o.web.getUrl()==null&&!o.armed)o.web.loadUrl("https://kavirtire.ir/esale/login");
+            return ok;
+        }
+        if(o!=null&&o.armed)return reply("ابتدا پایش را متوقف کنید");
+        if(o!=null&&action.equals("completion")){
+            o.completed=x.getBoolean("completed");
+            o.prefs.edit().putBoolean("completed",o.completed).apply();
+            if(o.completed)o.code="";
+            o.record(o.completed?"خرید تکمیل شد • خارج از پایش":"بازگشت به فهرست حساب‌ها");
+            return ok;
+        }
+        if(o!=null&&action.equals("delete")){
+            o.dispose();orders.remove(o);
+            if(!multi){
+                clearing=true;
+                WebStorage.getInstance().deleteAllData();
+                CookieManager.getInstance().removeAllCookies(done->{CookieManager.getInstance().flush();clearing=false;});
+            }
+            int slot=o.slot;
+            logs.removeIf(l->l.optInt("slot")==slot);
+            o.prefs.edit().clear().apply();
+            return ok;
+        }
+        if(o!=null&&o.completed)return reply("ابتدا حساب را به فهرست برگردانید");
+        if(o!=null&&action.equals("reset")){
+            if(!o.prefs.edit().remove("lock").remove("result").commit())return reply("خطای ذخیره");
+            o.record("قفل برداشته شد");return ok;
+        }
+        if(!action.equals("save")||(o==null&&!x.optString("id").isEmpty())||(o!=null&&o.locked()))return reply("حساب قابل ویرایش نیست");
+        String id=digits(x.optString("user")),name=x.getString("name").trim(),group=x.optString("group").trim();
+        if(id.isEmpty()&&o!=null)id=o.user;
+        String size=digits(x.optString("size")).toUpperCase(Locale.US).replace(" ","");
+        String model=digits(x.optString("model")).toUpperCase(Locale.US);
+        int qty=x.getInt("qty");
+        if(!id.matches("[0-9]{10}")||name.isEmpty()||name.length()>40||group.length()>50||model.length()>70||!size.matches("[0-9]{3}/[0-9]{2}R[0-9]{2}")||qty<0||qty>4)return reply("نام، کد ملی، سایز و تعداد را بررسی کنید");
+        for(Order item:orders)if(item!=o&&item.user.equals(id))return reply("کد ملی تکراری است");
+        if(o!=null&&!o.user.isEmpty()&&!o.user.equals(id))return reply("برای تغییر کد ملی، حساب جدید بسازید");
+        if(!multi&&o==null&&!orders.isEmpty())return reply("برای جداسازی حساب‌ها WebView چندپروفایلی لازم است");
+        String encrypted=Dashboard.encrypt(id);
+        if(o==null){
+            int slot=registry.getInt("last",2)+1;
+            registry.edit().putInt("last",slot).apply();
+            o=new Order(slot);orders.add(o);
+        }
+        o.user=id;o.name=name;o.group=group;o.size=size;o.model=model;o.qty=qty;
+        if(!x.optString("code").isEmpty())o.code=digits(x.optString("code"));
+        o.prefs.edit().putString("login",encrypted).putString("name",name).putString("group",group).putString("size",size).putString("model",model).putInt("qty",qty).apply();
+        o.record("سفارش ذخیره شد");
+        return ok;
     }
-    void startOrders(List<Order> selected){
+    void startOrders(List<Order> selected,int count,String t){
         try{
-            int count=Integer.parseInt(digits(minutes.getText().toString()));
             if(count<1||count>1440)throw new Exception();
-            String t=digits(time.getText().toString());
             long now=System.currentTimeMillis();
             Calendar c=Calendar.getInstance(TimeZone.getTimeZone("Asia/Tehran"));
             if(!t.isEmpty()){
@@ -144,7 +187,7 @@ public class Main extends Activity {
             long start=Math.max(now,c.getTimeInMillis());
             String names="";
             ArrayList<Order> batch=new ArrayList<>();
-            for(Order o:selected)if(!o.armed&&!o.user.isEmpty()&&!o.locked()){
+            for(Order o:selected)if(!o.completed&&!o.armed&&!o.user.isEmpty()&&!o.locked()){
                 batch.add(o);names+="\n"+o.summary();
             }
             if(batch.isEmpty()){message("ابتدا حساب را تنظیم و قفل قبلی را بررسی کنید");return;}
@@ -165,25 +208,39 @@ public class Main extends Activity {
         JSONArray done;
         int generation,slot,qty,attempt;
         String target="",stock="";
+        String group="",last="";
+        boolean completed;
         void record(String text){
-            status.setText(colored(summary()+" • ",text));
-            logs.add(0,colored(android.text.format.DateFormat.format("HH:mm:ss",new Date())+"  "+summary()+" • ",text));
+            status.setText(text);
+            if(locked()&&!armed&&text.contains("سبد"))prefs.edit().putString("result",text).apply();
+            try{logs.add(0,new JSONObject().put("slot",slot).put("name",name).put("msg",text).put("t",java.time.Instant.now().toString()));}
+            catch(JSONException ignored){}
             if(logs.size()>500)logs.remove(500);
+        }
+        JSONObject row() throws JSONException{
+            String phase=status.getText().toString();
+            if(phase.startsWith(summary()+" • "))phase=phase.substring(summary().length()+3);
+            return new JSONObject().put("id",""+slot).put("name",name).put("model",model).put("size",size).put("qty",qty)
+                .put("group",group).put("completed",completed).put("phase",phase).put("stock",stock.isEmpty()?"—":stock)
+                .put("armed",armed?"yes":"").put("busy",armed).put("configured",!user.isEmpty()).put("hasCode",!code.isEmpty())
+                .put("last",last).put("start",start).put("end",end).put("opened",web!=null).put("online",web!=null&&listing.equals(web.getUrl()))
+                .put("lock",locked()?prefs.getString("result","سبد را بررسی کنید"):"");
         }
         boolean armed,waiting,sawLock,loading,prepared,started;
         long start,end;
         final String listing="https://kavirtire.ir/esale/products";
-        Order(int index,boolean multi){
+        Order(int index){
             slot=index;
             prefs=getSharedPreferences("order"+slot,MODE_PRIVATE);
             qty=prefs.getInt("qty",0);name=prefs.getString("name","");model=prefs.getString("model","");size=prefs.getString("size","");
-            LinearLayout row=new LinearLayout(Main.this);
-            button(row,"حساب "+index,v->edit());
-            button(row,"نمایش",v->show());
-            button(row,"شروع",v->startOrders(Collections.singletonList(this)));
-            button(row,"توقف",v->{if(armed)stop("متوقف شد");else if(locked())unlock();});
-            root.addView(row);
-            status=new TextView(Main.this);root.addView(status);
+            group=prefs.getString("group","");completed=prefs.getBoolean("completed",false);
+            status=new TextView(Main.this);
+            try{user=Dashboard.decrypt(prefs.getString("login",""));}catch(Exception e){user="";}
+            status.setText(user.isEmpty()?"تکمیل مشخصات":"آماده");
+        }
+        void ensureWeb(){
+            if(web!=null)return;
+            if(clearing||(!multi&&orders.size()>1))throw new IllegalStateException();
             web=new WebView(Main.this);
             if(multi)WebViewCompat.setProfile(web,"order"+slot);
             pages.addView(web);
@@ -202,40 +259,22 @@ public class Main extends Activity {
                     if(armed&&response.getStatusCode()==429)for(Order o:orders)if(o.armed)o.stop("محدودیت درخواست");
                 }
             });
-            stop(locked()?"قفل سبد • برای بررسی توقف را بزنید":"برای تنظیم، حساب را لمس کنید");
+            web.setVisibility(View.INVISIBLE);
+        }
+        void dispose(){if(web!=null){pages.removeView(web);web.destroy();web=null;}}
+        void show(){
+            for(Order o:orders)if(o.web!=null)o.web.setVisibility(o==this?View.VISIBLE:View.INVISIBLE);
+            title.setText(name);dashboard.setVisibility(View.GONE);shop.setVisibility(View.VISIBLE);
         }
         String summary(){return name+"  "+(model.isEmpty()?"همه مدل‌ها":model)+"  "+size+(qty>0?" • "+qty:"");}
         boolean locked(){return prefs.getBoolean("lock",false);}
-        void unlock(){
-            new AlertDialog.Builder(Main.this).setMessage("قفل از افزودن دوباره جلوگیری می‌کند. رفع آن سبد سایت را تغییر نمی‌دهد. سبد قبلی را بررسی کردید و اقدام مجدد مجاز است؟")
-            .setPositiveButton("رفع قفل",(d,i)->{prefs.edit().remove("lock").commit();stop("قفل برداشته شد");})
-            .setNegativeButton("انصراف",null).show();
-        }
-        void show(){for(Order o:orders)o.web.setVisibility(o==this?View.VISIBLE:View.INVISIBLE);}
-        void edit(){
-            if(armed){message("ابتدا پایش را متوقف کنید");return;}
-            if(locked()){unlock();return;}
-            LinearLayout box=new LinearLayout(Main.this);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(32,8,32,8);
-            EditText n=field(box,"نام و نام خانوادگی",name),u=field(box,"کد ملی",user),p=field(box,"کد روزانه • در حافظه",""),m=field(box,"مدل اختیاری مثل KB77",model),s=field(box,"سایز مثل 205/60R15",size),q=field(box,"تعداد ۱ تا ۴ • اختیاری",qty==0?"":String.valueOf(qty));
-            p.setInputType(129);
-            ScrollView scroll=new ScrollView(Main.this);scroll.addView(box);
-            new AlertDialog.Builder(Main.this).setTitle("حساب "+slot).setView(scroll).setNegativeButton("انصراف",null)
-            .setPositiveButton("ذخیره",(d,k)->{
-                String id=digits(u.getText().toString()),flower=digits(m.getText().toString()).toUpperCase(Locale.US),tire=digits(s.getText().toString()).toUpperCase(Locale.US);
-                if(!id.matches("[0-9]{10}")||flower.length()>70||!digits(q.getText().toString()).matches("[1-4]?")||!tire.matches("[0-9]{3}/[0-9]{2}R[0-9]{2}")||n.getText().toString().trim().isEmpty()){message("اطلاعات نامعتبر است");return;}
-                for(Order o:orders)if(o!=this&&id.equals(o.user)){message("حساب تکراری");return;}
-                qty=digits(q.getText().toString()).isEmpty()?0:Integer.parseInt(digits(q.getText().toString()));name=n.getText().toString().trim();model=flower;size=tire;user=id;code=digits(p.getText().toString());
-                prefs.edit().putInt("qty",qty).putString("name",name).putString("model",model).putString("size",size).apply();
-                status.setText(summary()+" • آماده");
-            }).show();
-        }
         void stop(String text){
             generation++;armed=false;code="";
             record(text);
             root.setKeepScreenOn(orders.stream().anyMatch(o->o.armed));
         }
         void begin(long from,long to){
-            if(armed||locked())return;
+            if(completed||armed||locked())return;
             attempt=0;target=model;stock="";start=from;end=to;armed=true;prepared=false;started=false;
             done=new JSONArray();
             args="("+JSONObject.quote(model)+","+JSONObject.quote(size)+",";
@@ -292,13 +331,13 @@ public class Main extends Activity {
         web.evaluateJavascript(cart+param,raw->{
             if(!armed||id!=generation)return;
             String value=raw==null?"":raw.replace("\"","");
-            if(value.startsWith("done")){stop("وارد سبد شد • "+value.substring(4)+" حلقه • "+target+" • پرداخت دستی");return;}
+            if(value.startsWith("done")){stop("در سبد • "+value.substring(4)+" حلقه • "+target+" • پرداخت دستی");return;}
             if(value.startsWith("limit")){stop("در سبد "+value.substring(5)+" حلقه • بررسی دستی");return;}
             int next=value.startsWith("step")?Integer.parseInt(value.substring(4)):prev;
             web.postDelayed(()->verifyCart(id,next,deadline),220);
         });
     }
-    void recordStatus(){status.setText(colored("",status.getText().toString()));}
+    void recordStatus(){last=java.time.Instant.now().toString();}
     void step(int id,String mode){
         if(!armed||generation!=id)return;
         long now=System.currentTimeMillis();
@@ -325,6 +364,7 @@ public class Main extends Activity {
             switch(value){
                 case "ok": status.setText(summary()+" • آماده پایش");break;
                 case "ready":
+                    stock="موجود";last=java.time.Instant.now().toString();
                     if(!prefs.edit().putBoolean("lock",true).commit()){stop("خطای ذخیره قفل");return;}
                     int currentAttempt=++attempt;
                     web.postDelayed(()->{if(armed&&id==generation&&attempt==currentAttempt)stop("سبد را دستی بررسی کنید");},20000);

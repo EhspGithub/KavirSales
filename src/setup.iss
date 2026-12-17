@@ -7,7 +7,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 OutputDir=..\dist
 OutputBaseFilename=KavirSales-Windows-Electron-v{#Version}
-Compression=lzma2/fast
+Compression=lzma2/max
 SolidCompression=yes
 UninstallDisplayIcon={app}\KavirSales.exe
 [Files]
