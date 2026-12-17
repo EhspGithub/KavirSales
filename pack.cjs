@@ -1,0 +1,33 @@
+const fs = require("node:fs"),
+  path = require("node:path");
+if (process.platform !== "win32" || process.arch !== "x64")
+  throw Error("Windows x64 required");
+const folder = "dist/KavirSales";
+const dst = folder + "/resources/app";
+fs.cpSync(path.dirname(require("electron")), folder, { recursive: true });
+fs.renameSync(folder + "/electron.exe", folder + "/KavirSales.exe");
+fs.mkdirSync(dst, { recursive: true });
+fs.copyFileSync("package.json", dst + "/package.json");
+fs.cpSync("out", dst + "/out", { recursive: true });
+fs.cpSync(
+  "node_modules/playwright-core",
+  dst + "/node_modules/playwright-core",
+  { recursive: true },
+);
+for (const pkg of [
+  "react",
+  "react-dom",
+  "scheduler",
+  "@fontsource/vazirmatn",
+  "lucide-react",
+]) {
+  const file = fs
+    .readdirSync("node_modules/" + pkg)
+    .find((f) => /^license/i.test(f));
+  if (file)
+    fs.copyFileSync(
+      "node_modules/" + pkg + "/" + file,
+      folder + "/" + pkg.split("/").pop() + "-LICENSE.txt",
+    );
+}
+console.log(path.resolve(folder, "KavirSales.exe"));
