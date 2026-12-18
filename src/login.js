@@ -59,9 +59,30 @@ module.exports = function loginStep({ user, pass, done }) {
   if (verify && !pass && !done.includes(stage)) return "needCode";
   if (done.includes(stage)) return "wait";
   if (!fields.length) return "wait";
-  if (fields.length !== 1) return "manual";
-  const el = fields[0];
-  if (!verify && !body.includes("کدملی")) return "manual";
+  const matches = fields.filter((e) => {
+    const hint = clean(
+      [
+        e.placeholder,
+        e.getAttribute("aria-label"),
+        e.name,
+        e.id,
+        ...Array.from(e.labels || [], (l) => l.innerText),
+      ].join(" "),
+    );
+    return verify
+      ? e.type === "password" || e.autocomplete === "one-time-code"
+      : ["text", "number", "tel"].includes(e.type) &&
+          /کدملی|شناسهملی|نامکاربری|national(code|id)|username/i.test(hint);
+  });
+  const el =
+    matches.length === 1 ? matches[0] : fields.length === 1 ? fields[0] : null;
+  if (!el) return "manual";
+  if (
+    !verify &&
+    (!["text", "tel", "number"].includes(el.type) ||
+      (!matches.length && !/کدملی|نامکاربری/.test(body)))
+  )
+    return "manual";
   if (
     verify &&
     (!pass ||
@@ -84,19 +105,21 @@ module.exports = function loginStep({ user, pass, done }) {
       shown(b) &&
       !clean(b.innerText || b.value || "").includes("ارسالمجدد"),
   );
-  if (!buttons.length) return "wait";
-  if (buttons.length !== 1) return "manual";
+  if (buttons.length > 1) return "manual";
   const submit = buttons[0];
   if (
-    submit.hasAttribute("formtarget") ||
-    (submit.hasAttribute("formaction") &&
-      new URL(submit.formAction).origin !== location.origin) ||
-    (submit.hasAttribute("formmethod") && submit.formMethod !== "post")
+    submit &&
+    (submit.hasAttribute("formtarget") ||
+      (submit.hasAttribute("formaction") &&
+        new URL(submit.formAction).origin !== location.origin) ||
+      (submit.hasAttribute("formmethod") && submit.formMethod !== "post"))
   )
     return "manual";
   const value = verify ? pass : user;
   if (el.value && el.value !== value) return "manual";
   if (!el.value && !el.readOnly) {
+    el.focus({ preventScroll: true });
+    if (!el.isConnected || el.value) return "wait";
     Object.getOwnPropertyDescriptor(
       HTMLInputElement.prototype,
       "value",
@@ -106,6 +129,7 @@ module.exports = function loginStep({ user, pass, done }) {
   }
   if (
     !el.isConnected ||
+    !submit ||
     !submit.isConnected ||
     !visible(submit) ||
     el.readOnly ||
@@ -113,6 +137,7 @@ module.exports = function loginStep({ user, pass, done }) {
     el.form !== form
   )
     return "wait";
+  if (!el.value) return "wait";
   if (el.value !== value || !form.checkValidity()) return "manual";
   submit.click();
   return stage;

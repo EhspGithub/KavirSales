@@ -83,6 +83,7 @@ test("dashboard keeps cart and gateway errors separate, copies only the selected
             return {
               link: "https://pec.shaparak.ir/checkout?ref=example" + x.id,
             };
+          if (action === "tgList") return { labels: ["first", "second", ""] };
           if (action === "sendPayment") window.sent = x;
           return {};
         },
@@ -112,6 +113,16 @@ test("dashboard keeps cart and gateway errors separate, copies only the selected
       id: "1",
       key: "unique",
     });
+    await p.getByRole("button", { name: /ارسال گروهی/ }).click();
+    const batch = p.locator(".overlay");
+    assert.equal(await batch.locator("input:checked").count(), 2);
+    await batch.locator("button.primary").click();
+    assert.deepEqual(await p.evaluate(() => window.sent), {
+      id: "1",
+      key: "unique",
+      labels: ["first", "second", ""],
+    });
+    await batch.locator("h2 button").click();
     for (const width of [1366, 1120, 390, 320]) {
       await p.setViewportSize({ width, height: 840 });
       assert.ok(

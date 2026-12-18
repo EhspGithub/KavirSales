@@ -91,7 +91,7 @@ export async function preparePage(
         new Promise<void>((resolve) => {
           timer = setTimeout(
             resolve,
-            prompted ? 200 : verify || at(p, loginUrl) ? 35 : 100,
+            verify || at(p, loginUrl) ? 30 : prompted ? 200 : 60,
           );
         }),
       ]);

@@ -1,4 +1,4 @@
-import { telegram } from "./telegram";
+import { recipients } from "./telegram";
 import { preparePage, entryUrl, loginUrl } from "./access";
 import { serve } from "./web";
 import { shell, dialog } from "electron";
@@ -284,6 +284,7 @@ type PaymentEntry = {
   key: string;
   qty: number;
   sent?: boolean;
+  confirmed?: Set<number>;
   sending?: boolean;
 };
 const payments = new Map<string, PaymentEntry>();
@@ -311,7 +312,7 @@ function persistLock(j: Job, value: string) {
   j.delivery = undefined;
   j.lock = value;
 }
-const tg = telegram(
+const tg = recipients(
   () => {
     const row = db.prepare("SELECT data FROM telegram_config WHERE id=1").get();
     return row
@@ -328,7 +329,12 @@ const tg = telegram(
     else db.exec("DELETE FROM telegram_config");
   },
 );
-async function deliver(j: Job, entry: PaymentEntry, manual: boolean) {
+async function deliver(
+  j: Job,
+  entry: PaymentEntry,
+  manual: boolean,
+  expected?: string[],
+) {
   if (
     !entry.encrypted ||
     entry.sent ||
@@ -345,6 +351,8 @@ async function deliver(j: Job, entry: PaymentEntry, manual: boolean) {
       link,
       { name: j.name, size: j.size, qty: entry.qty },
       manual,
+      (entry.confirmed ??= new Set()),
+      expected,
     );
     entry.sent = result === true;
     j.delivery = entry.sent
@@ -352,9 +360,16 @@ async function deliver(j: Job, entry: PaymentEntry, manual: boolean) {
       : result === "manual"
         ? "تلگرام • آماده ارسال دستی"
         : "تلگرام • گیرنده تنظیم نشده";
-  } catch {
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "";
     j.delivery =
-      "تلگرام • ارسال تأیید نشد، قبل از تلاش دوباره پیام‌ها را بررسی کنید";
+      msg === "changed"
+        ? "گیرنده تغییر کرد • فهرست را دوباره باز کنید"
+        : msg.startsWith("failed:")
+          ? "تلگرام • ارسال تأیید نشد برای مقصد " +
+            msg.slice(7) +
+            " • اتصال و پیام‌ها را بررسی کنید"
+          : "تلگرام • ارسال تأیید نشد، قبل از تلاش دوباره پیام‌ها را بررسی کنید";
   } finally {
     entry.sending = false;
   }
@@ -457,7 +472,7 @@ async function command(action: string, x: any) {
       return { error: "لینک درگاه تغییر کرده یا منقضی شده است." };
     j.busy = true;
     try {
-      return await deliver(j, entry, true);
+      return await deliver(j, entry, true, x.labels);
     } finally {
       j.busy = false;
     }
@@ -683,7 +698,12 @@ async function command(action: string, x: any) {
     const item = j ? Object.assign(j, a, { stock: "—", last: "" }) : init(a);
     item.configured = true;
     jobs.set(a.id, item);
-    log(item, hasCode(a.id) ? "سفارش ذخیره شد • رمز روزانه آماده است" : "سفارش ذخیره شد • بدون رمز روزانه");
+    log(
+      item,
+      hasCode(a.id)
+        ? "سفارش ذخیره شد • رمز روزانه آماده است"
+        : "سفارش ذخیره شد • بدون رمز روزانه",
+    );
     return;
   }
   if (!j) throw Error("missing");

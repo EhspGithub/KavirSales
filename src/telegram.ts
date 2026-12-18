@@ -5,6 +5,7 @@ export function telegram(
   load: () => Recipient | undefined,
   save: (v?: Recipient) => void,
   transport = fetch,
+  autoDefault = false,
 ) {
   let pending:
     | { nonce: string; expires: number; token: string; recipient?: Recipient }
@@ -99,12 +100,16 @@ export function telegram(
           p.recipient &&
           p.recipient.label === x.candidate
         ) {
+          if (load()) throw Error();
+          p.recipient.auto = autoDefault;
           save(p.recipient);
           pending = undefined;
-          return { label: p.recipient.label, auto: false };
+          return { label: p.recipient.label, auto: autoDefault };
         }
         throw Error();
-      } catch {
+      } catch (e) {
+        if (e instanceof Error && e.message === "duplicate")
+          return { error: "این گیرنده یا توکن قبلاً متصل شده است." };
         return {
           error:
             "اتصال انجام نشد. توکن، دسترسی به تلگرام و اختصاصی بودن ربات را بررسی کنید.",
@@ -140,6 +145,76 @@ export function telegram(
       });
       if (m?.chat?.id !== r.id || !m.message_id) throw Error();
       return true;
+    },
+  };
+}
+
+type Slots = (Recipient | null)[];
+export function recipients(
+  load: () => Recipient | Slots | undefined,
+  save: (v?: Slots) => void,
+  transport = fetch,
+) {
+  const read = (): Slots => {
+    const data = load();
+    return Array.isArray(data) ? data : data ? [data] : [];
+  };
+  const bots = [0, 1, 2].map((i) =>
+    telegram(
+      () => read()[i] || undefined,
+      (r) => {
+        const rows = read();
+        if (
+          r &&
+          rows.some(
+            (other, k) =>
+              k !== i &&
+              other &&
+              (other.id === r.id || other.token === r.token),
+          )
+        )
+          throw Error("duplicate");
+        rows[i] = r || null;
+        save(rows.some(Boolean) ? rows : undefined);
+      },
+      transport,
+      true,
+    ),
+  );
+  const labels = () => bots.map((_, i) => read()[i]?.label || "");
+  return {
+    async settings(action: string, x: any) {
+      const i = x.slot ?? 0;
+      if (!Number.isInteger(i) || !bots[i]) return { error: "مقصد نامعتبر" };
+      if (action === "tgList") return { labels: labels() };
+      return bots[i].settings(action, x);
+    },
+    async send(
+      link: string,
+      order: { name: string; size: string; qty: number },
+      manual: boolean,
+      confirmed: Set<number>,
+      expected?: string[],
+    ) {
+      const rows = read();
+      if (expected && JSON.stringify(expected) !== JSON.stringify(labels()))
+        throw Error("changed");
+      if (!rows.some(Boolean)) return false;
+      const failed: string[] = [];
+      await Promise.all(
+        bots.map(async (bot, i) => {
+          const r = rows[i];
+          if (!r || confirmed.has(r.id)) return;
+          try {
+            if ((await bot.send(link, order, manual)) === true)
+              confirmed.add(r.id);
+          } catch {
+            failed.push(String(i + 1));
+          }
+        }),
+      );
+      if (failed.length) throw Error("failed:" + failed.join("، "));
+      return rows.every((r) => !r || confirmed.has(r.id)) ? true : "manual";
     },
   };
 }

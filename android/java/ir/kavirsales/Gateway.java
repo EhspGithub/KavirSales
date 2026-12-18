@@ -11,6 +11,7 @@ final class Gateway {
     static final String CHECKOUT="https://kavirtire.ir/esale/payment";
     static final String LIMIT="تعداد دفعات برای پرداخت از حد مجاز بیشتر می‌باشد.";
     String error="",delivery="",link="",key="",model="";
+    java.util.Set<Long> confirmed=new java.util.HashSet<>();
     boolean busy,sent,auto=true;
     long expiry,deadline;
     int qty,generation;
@@ -24,12 +25,12 @@ final class Gateway {
     boolean valid(){
         return order.web!=null&&!order.completed&&order.locked()&&expiry>SystemClock.elapsedRealtime()&&bank(link)&&link.equals(order.web.getUrl());
     }
-    void reset(){generation++;error=delivery=link=key="";busy=sent=false;qty=0;}
+    void reset(){confirmed=new java.util.HashSet<>();generation++;error=delivery=link=key="";busy=sent=false;qty=0;}
     void fail(String msg){generation++;busy=false;error=msg;order.record(msg);}
     void start(){
         if(busy||order.armed||order.completed||!order.locked())return;
         if(valid()){order.show();return;}
-        error=delivery=link=key="";sent=false;
+        confirmed=new java.util.HashSet<>();error=delivery=link=key="";sent=false;
         if(order.web==null||qty<=0||order.qty>0&&order.qty!=qty||!Main.at(order.web.getUrl(),CHECKOUT)){
             fail("صفحه خرید و تعداد را در مرورگر همان حساب بررسی کنید");return;
         }
@@ -53,7 +54,7 @@ final class Gateway {
                 if(!"true".equals(raw)||!url.equals(order.web.getUrl())){fail("صفحه درگاه تأیید نشد");return;}
                 busy=false;link=url;key=UUID.randomUUID().toString();expiry=SystemClock.elapsedRealtime()+600000;
                 order.record("درگاه باز شد • پرداخت دستی");
-                if(shareable(link))send(false);
+                if(shareable(link))send(false,null);
             });return;
         }
         if(!Main.at(url,CHECKOUT)||mode.equals("stable")){later(id,index,"wait",200);return;}
@@ -71,14 +72,15 @@ final class Gateway {
             }
         });
     }
-    void send(boolean manual){
+    void send(boolean manual,JSONArray expected){
+        final java.util.Set<Long> receipts=confirmed;final long until=expiry;
         if(!valid()||busy||sent||!shareable(link))return;
         busy=true;
         final int id=generation,count=qty;
         final String url=link,name=order.name,size=order.size;
         app.telegram.queue.execute(()->{
             String result;
-            try{result=app.telegram.send(url,name,size,count,manual);}
+            try{result=app.telegram.send(url,name,size,count,manual,receipts,expected,until);}
             catch(Exception e){result="تلگرام • ارسال تأیید نشد، پیام‌ها را بررسی کنید";}
             String outcome=result;
             app.runOnUiThread(()->{

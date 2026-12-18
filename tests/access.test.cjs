@@ -31,7 +31,9 @@ test(
               r.fulfill({ contentType: "text/html; charset=utf-8", body });
             if (url === "login")
               return html(
-                "<form method=post action=verification>کد ملی<input name=id><button>ورود</button></form>",
+                i
+                  ? "<input type=search><form method=post action=verification><input name=id placeholder='نام کاربری' oninput='if(!window.once){window.once=true;this.value=String()}else document.querySelector(\"button\").disabled=false'><button disabled>ورود</button></form>"
+                  : "<form method=post action=verification>کد ملی<input name=id><button>ورود</button></form>",
               );
             if (url === "verification") {
               assert.equal(req.postData(), "id=" + user);
@@ -166,6 +168,18 @@ test("no daily password, captcha, external submit and typed value stay manual", 
       }),
     );
     await p.goto(origin + "/esale/verification");
+    await p.setContent(
+      "<form method=post>تایید رمز عبور<input type=password></form>",
+    );
+    assert.equal(
+      await p.evaluate(require("../src/login.js"), {
+        user: "0000000000",
+        pass: "Example1",
+        done: [],
+      }),
+      "wait",
+    );
+    assert.equal(await p.locator("input").inputValue(), "Example1");
     for (const [attrs, extra, pass, expected] of [
       ["", "", "", "needCode"],
       ["", "کپچا", "ABC", "manual"],

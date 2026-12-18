@@ -843,3 +843,5 @@ main {
     flex: auto;
   }
 }
+
+.tgSlots{display:flex;gap:6px;flex-wrap:wrap}.tgSlots button{flex:1;padding:8px 4px}header{flex-wrap:wrap;height:auto;min-height:76px}

@@ -237,7 +237,12 @@ function AccountFields({
           onChange={(e) => {
             see(false);
             reveal("");
-            change({ ...v, user: e.target.value, code: v.id ? "" : v.code, clearCode: true });
+            change({
+              ...v,
+              user: e.target.value,
+              code: v.id ? "" : v.code,
+              clearCode: true,
+            });
           }}
         />
       </label>
@@ -276,7 +281,11 @@ function AccountFields({
         </button>
       </div>
       <div className="codeHint">
-        <small>{saved || v.code.trim() ? "ذخیرهٔ رمزگذاری‌شده تا ۲۴ ساعت" : "بدون رمز روزانه، در صورت نیاز به ورود باید رمز را دستی وارد کنید."}</small>
+        <small>
+          {saved || v.code.trim()
+            ? "ذخیرهٔ رمزگذاری‌شده تا ۲۴ ساعت"
+            : "بدون رمز روزانه، در صورت نیاز به ورود باید رمز را دستی وارد کنید."}
+        </small>
         {saved && (
           <button
             type="button"
@@ -511,15 +520,159 @@ const api = desktop ?? {
     };
   },
 };
+function BatchTelegram({ jobs }: { jobs: Row[] }) {
+  const [open, show] = useState(false),
+    [labels, setLabels] = useState<string[]>([]),
+    [keys, select] = useState<string[]>([]),
+    [busy, setBusy] = useState(false),
+    [note, say] = useState("");
+  const ready = jobs.filter(
+    (j) =>
+      j.lock &&
+      !j.completed &&
+      !j.busy &&
+      !j.armed &&
+      !j.sent &&
+      j.payment === "link" &&
+      j.paymentKey,
+  );
+  const chosen = ready.filter((j) => keys.includes(j.paymentKey!));
+  async function begin() {
+    setBusy(true);
+    say("");
+    show(true);
+    setLabels([]);
+    select(ready.map((j) => j.paymentKey!));
+    try {
+      const data = await api.call("tgList", {});
+      setLabels(data?.labels || []);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function send() {
+    setBusy(true);
+    let errors = 0;
+    try {
+      for (const j of chosen) {
+        say("ارسال برای " + j.name);
+        try {
+          const result = await api.call("sendPayment", {
+            id: j.id,
+            key: j.paymentKey,
+            labels,
+          });
+          if (!result || result.error) errors++;
+        } catch {
+          errors++;
+        }
+      }
+      select([]);
+      say(
+        errors
+          ? "تأیید نشد یا نیاز به بررسی دارد • " +
+              fa(errors) +
+              " حساب. گزارش هر حساب را ببینید."
+          : "درخواست‌ها ثبت شدند. نتیجه را در ردیف هر حساب ببینید.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <button onClick={begin} disabled={busy}>
+        ارسال گروهی ({fa(ready.length)})
+      </button>
+      {open && (
+        <div className="overlay">
+          <form onSubmit={(e) => e.preventDefault()}>
+            <h2>
+              ارسال گروهی تلگرام
+              <button type="button" disabled={busy} onClick={() => show(false)}>
+                <X />
+              </button>
+            </h2>
+            <p>
+              نام، تعداد، سایز و لینک حساب‌های انتخابی فقط برای مقصدهای بدون
+              تأیید ارسال می‌شود. اگر پاسخ قبلی نامشخص بود، پیام‌ها را بررسی
+              کنید. پیش از ارسال، اتصال تلگرام را بررسی کنید.
+            </p>
+            {labels.map(
+              (v, i) =>
+                v && (
+                  <bdi key={i}>
+                    {fa(i + 1)} · {v}
+                  </bdi>
+                ),
+            )}
+            {!busy && !labels.some(Boolean) && (
+              <aside>ابتدا از بخش تلگرام یک گیرنده متصل کنید.</aside>
+            )}
+            {ready.length ? (
+              <>
+                <label className="agree">
+                  <input
+                    type="checkbox"
+                    disabled={busy}
+                    checked={chosen.length === ready.length}
+                    onChange={() =>
+                      select(
+                        chosen.length === ready.length
+                          ? []
+                          : ready.map((j) => j.paymentKey!),
+                      )
+                    }
+                  />
+                  همهٔ لینک‌های آماده
+                </label>
+                {ready.map((j) => (
+                  <label className="agree" key={j.id}>
+                    <input
+                      type="checkbox"
+                      disabled={busy}
+                      checked={chosen.includes(j)}
+                      onChange={(e) =>
+                        select(
+                          e.target.checked
+                            ? [...keys, j.paymentKey!]
+                            : keys.filter((k) => k !== j.paymentKey),
+                        )
+                      }
+                    />
+                    {j.name} · <bdi>{j.size}</bdi> · {j.group || "بدون گروه"}
+                  </label>
+                ))}
+              </>
+            ) : (
+              <p>لینک پرداخت آماده و ارسال‌نشده‌ای وجود ندارد.</p>
+            )}
+            {note && <p role="status">{note}</p>}
+            <button
+              className="primary"
+              type="button"
+              disabled={busy || !chosen.length || !labels.some(Boolean)}
+              onClick={send}
+            >
+              ارسال {fa(chosen.length)} لینک
+            </button>
+          </form>
+        </div>
+      )}
+    </>
+  );
+}
 function TelegramSettings() {
+  const [slot, choose] = useState(0);
   const [open, show] = useState(false),
     [busy, wait] = useState(false),
     [info, set] = useState<any>({}),
     [token, type] = useState("");
-  async function act(action: string) {
+  async function act(action: string, target = slot) {
     wait(true);
     try {
       const result = await api.call(action, {
+        slot: target,
         token: action === "tgStart" ? token : undefined,
         nonce: info.nonce,
         candidate: info.candidate,
@@ -564,9 +717,28 @@ function TelegramSettings() {
               </button>
             </h2>
             <p>
-              نام، تعداد حلقه، سایز و لینک پرداخت به گیرنده ارسال می‌شود. ممکن
-              است لینک روی دستگاه دیگر باز نشود. پرداخت دستی است.
+              ارسال دستی و گروهی به همهٔ گیرندگان متصل انجام می‌شود. ارسال خودکار
+              برای هر مقصد جداست. ممکن است لینک روی دستگاه دیگر باز نشود. پرداخت
+              دستی است.
             </p>
+            <div className="tgSlots">
+              {[0, 1, 2].map((i) => (
+                <button
+                  key={i}
+                  type="button"
+                  disabled={busy}
+                  className={i === slot ? "primary" : ""}
+                  onClick={() => {
+                    choose(i);
+                    set({});
+                    type("");
+                    act("tgStatus", i);
+                  }}
+                >
+                  مقصد {fa(i + 1)}
+                </button>
+              ))}
+            </div>
             {info.label ? (
               <>
                 <p>
@@ -584,7 +756,7 @@ function TelegramSettings() {
                 <p>
                   {info.auto
                     ? "لینک‌های جدید خودکار ارسال می‌شوند."
-                    : "برای هر سفارش، دکمه «ارسال به تلگرام» کنار حساب را بزنید."}
+                    : "برای این مقصد فقط ارسال دستی و گروهی فعال است."}
                 </p>
                 <button
                   disabled={busy}
@@ -644,7 +816,7 @@ function TelegramSettings() {
                       disabled={busy}
                       onClick={() => act("tgConfirm")}
                     >
-                      تأیید گیرنده همه حساب‌ها
+                      تأیید و فعال‌سازی ارسال خودکار همهٔ حساب‌ها
                     </button>
                   </>
                 )}
@@ -812,6 +984,7 @@ function Dashboard() {
     <main>
       <header>
         <TelegramSettings />
+        <BatchTelegram jobs={jobs} />
         <div className="brand">
           <img width="35" height="35" src="kavir.png" alt="" /> کویر{" "}
           <small>دستیار خرید تایر</small>

@@ -75,3 +75,68 @@ test("only confirmed private recipient receives exact bank URL, never store or s
   assert.equal(await tg.send(link, order), false);
   assert.ok((await tg.settings("tgConfirm", { ...start, candidate })).error);
 });
+
+test("three bots: preserve first, retry only unconfirmed, block stale recipients", async () => {
+  const { recipients } = require("../out/telegram.cjs");
+  let data = { token: "legacy", id: 1, label: "first", auto: true },
+    nonce,
+    id,
+    fail = true;
+  const calls = [];
+  const tg = recipients(
+    () => data,
+    (x) => (data = x),
+    async (url, opts) => {
+      let result = { is_bot: true, username: "test_bot" };
+      if (url.endsWith("getUpdates"))
+        result = [
+          {
+            message: {
+              from: { id },
+              chat: { id, type: "private" },
+              text: "/start " + nonce,
+            },
+          },
+        ];
+      if (url.endsWith("sendMessage")) {
+        const n = JSON.parse(opts.body).chat_id;
+        calls.push(n);
+        if (n === 2 && fail) throw Error();
+        result = { message_id: 9, chat: { id: n } };
+      }
+      return { ok: true, json: async () => ({ ok: true, result }) };
+    },
+  );
+  for (id of [2, 3]) {
+    const slot = id - 1;
+    nonce = (
+      await tg.settings("tgStart", {
+        slot,
+        token: "12345:" + String(id).repeat(30),
+      })
+    ).nonce;
+    const { candidate } = await tg.settings("tgCheck", { slot, nonce });
+    assert.equal(
+      (await tg.settings("tgConfirm", { slot, nonce, candidate })).auto,
+      true,
+    );
+  }
+  assert.ok((await tg.settings("tgStart", { slot: 3 })).error);
+  const { labels } = await tg.settings("tgList", {});
+  const seen = new Set(),
+    send = (manual) =>
+      tg.send(
+        "https://pec.shaparak.ir/Pay?a=1234567890123456",
+        { name: "Test", qty: 2, size: "165/65R13" },
+        manual,
+        seen,
+        labels,
+      );
+  await assert.rejects(send(false), /failed:2/);
+  fail = false;
+  assert.equal(await send(true), true);
+  assert.deepEqual(calls, [1, 2, 3, 2]);
+  await tg.settings("tgOff", { slot: 1 });
+  await assert.rejects(send(true), /changed/);
+  assert.equal(data[0].label, "first");
+});

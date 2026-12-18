@@ -144,7 +144,7 @@ if(o!=null&&o.armed)return reply("ابتدا پایش را متوقف کنید")
         if(o!=null&&!o.completed&&o.locked()&&action.equals("payment")){o.gateway.start();return ok;}
 if(o!=null&&action.equals("sendPayment")){
  if(!o.gateway.valid()||o.gateway.sent||!o.gateway.key.equals(x.optString("key")))return reply("لینک معتبر نیست یا قبلاً ارسال شده است");
- o.gateway.send(true);return ok;
+ o.gateway.send(true,x.optJSONArray("labels"));return ok;
 }
 if(o!=null&&!o.completed&&!o.locked()&&action.equals("edit"))return new JSONObject().put("user",o.user).put("saved",o.hasCode());
         if(o!=null&&!o.completed&&!o.locked()&&action.equals("reveal"))return new JSONObject().put("code",o.daily());
@@ -256,7 +256,7 @@ if(o!=null&&!o.completed&&!o.locked()&&action.equals("edit"))return new JSONObje
                 .put("last",last).put("start",start).put("end",end).put("opened",web!=null).put("online",web!=null&&at(web.getUrl(),listing))
                 .put("lock",locked()?prefs.getString("result","سبد را بررسی کنید"):"");
         }
-        boolean armed,waiting,sawLock,loading,prepared,started;
+        boolean samePageCode,armed,waiting,sawLock,loading,prepared,started;
         long start,end;
         final String listing="https://kavirtire.ir/esale/products";
         Order(int index){
@@ -318,7 +318,7 @@ if(armed&&response.getStatusCode()==429)for(Order o:orders)if(o.armed)o.stop("م
         void begin(long from,long to){
             if(completed||armed||locked())return;
             waiting=false;sawLock=false;attempt=0;target=model;stock="";start=from;end=to;armed=true;prepared=false;started=false;
-            done=new JSONArray();
+            samePageCode=false;done=new JSONArray();
             args="("+JSONObject.quote(model)+","+JSONObject.quote(size)+",";
             root.setKeepScreenOn(true);status.setText(summary()+" • در صف ورود");
             prepare(++generation);
@@ -335,20 +335,21 @@ if(armed&&response.getStatusCode()==429)for(Order o:orders)if(o.armed)o.stop("م
             }
             String url=web.getUrl();
             if(url==null||!url.startsWith("https://kavirtire.ir/esale")){stop("صفحه ورود را بررسی کنید");return;}
-            boolean verify=at(url,"https://kavirtire.ir/esale/verification");
+            boolean verify=(samePageCode&&at(url,"https://kavirtire.ir/esale/login"))||at(url,"https://kavirtire.ir/esale/verification");
             if(verify&&!done.toString().contains("password"))code=daily();
             String input="({user:"+JSONObject.quote(user)+",pass:"+JSONObject.quote(verify?code:"")+",done:"+done+"})";
             if(verify)code="";
             web.evaluateJavascript(login+input,raw->{
                 if(!armed||generation!=id)return;
                 String value=raw==null?"":raw.replace("\"","");
+                if(value.equals("needCode"))samePageCode=true;
                 if(value.equals("ready")){
                     prepared=true;code="";status.setText(summary()+" • آماده پایش");step(id,"check");return;
                 }
                 if(value.matches("wrong|identity|basket|outside")){stop("هویت یا سبد حساب را بررسی کنید");return;}
                 if(value.matches("user|password|navigate.*")){done.put(value);status.setText(summary()+" • در حال ورود");}
                 else if(value.equals("manual")||value.equals("wait"))status.setText(summary()+" • اگر ورود کامل نشد، نمایش را بزنید");
-                web.postDelayed(()->prepare(id),100);
+                web.postDelayed(()->prepare(id),50);
             });
         }
     void verifyCart(int id,int prev,long deadline){
