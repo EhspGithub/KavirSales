@@ -23,6 +23,7 @@ import {
   checkout,
   goToGateway,
   gatewayUrl,
+  paymentLimitMessage,
   listing,
   at,
   inspect,
@@ -50,6 +51,7 @@ type Job = Account & {
   configured: boolean;
   preview?: boolean;
   autoGateway?: boolean;
+  gatewayError?: string;
   delivery?: string;
   next: number;
   gate?: "closed" | "unknown";
@@ -268,6 +270,7 @@ function currentPayment(id: string) {
 function persistLock(j: Job, value: string) {
   db.prepare("UPDATE accounts SET result=? WHERE id=?").run(value, j.id);
   payments.delete(j.id);
+  j.gatewayError = undefined;
   j.delivery = undefined;
   j.lock = value;
 }
@@ -439,6 +442,8 @@ async function command(action: string, x: any) {
     if (!qty || (j.qty && j.qty !== qty)) throw Error("verify");
     j.busy = true;
     try {
+      j.gatewayError = undefined;
+      j.delivery = undefined;
       if (!j.page) await open(j);
       const p = j.page;
       if (!p || !at(p, checkout)) throw Error("verify");
@@ -486,6 +491,18 @@ async function command(action: string, x: any) {
       }
       await tab.bringToFront().catch(() => {});
       return { link };
+    } catch (e) {
+      const reason = (e as Error).message;
+      j.gatewayError =
+        reason === "paymentLimit"
+          ? paymentLimitMessage
+          : reason === "verify"
+            ? "هویت یا تعداد سبد تأیید نشد."
+            : reason === "bank"
+              ? "هیچ درگاه قابل استفاده‌ای پیدا نشد."
+              : "انتقال به درگاه تأیید نشد • مرورگر را بررسی کنید";
+      log(j, j.gatewayError);
+      return { error: j.gatewayError };
     } finally {
       j.busy = false;
     }
@@ -496,6 +513,8 @@ async function command(action: string, x: any) {
       JSON.stringify({
         id: j.id,
         name: j.name,
+        make: j.make,
+        car: j.car,
         model: j.model,
         size: j.size,
         qty: j.qty,
@@ -791,10 +810,7 @@ async function monitor(j: Job) {
       log(j, message);
       if (j.autoGateway && j.run === run && message.endsWith("• پرداخت دستی")) {
         j.busy = false;
-        await command("payment", { id: j.id }).catch(() => {
-          j.delivery = "انتقال به درگاه تأیید نشد • مرورگر را بررسی کنید";
-          log(j, j.delivery);
-        });
+        await command("payment", { id: j.id });
       }
     } else {
       if (await refreshButton(p).isDisabled({ timeout: 800 }))

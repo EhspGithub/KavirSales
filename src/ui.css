@@ -661,3 +661,185 @@ body:has(.overlay) {
 .payment [role="alert"] {
   color: #a72434;
 }
+
+main {
+  max-width: 1700px;
+  padding-inline: clamp(12px, 2vw, 38px);
+}
+.tableWrap {
+  overflow: auto;
+  border-radius: 15px;
+}
+.orders {
+  width: 100%;
+  border-spacing: 0;
+  table-layout: fixed;
+  text-align: right;
+  font-size: 13px;
+  line-height: 1.75;
+}
+.orders th {
+  background: #e8f2f1;
+  color: #24484c;
+  padding: 14px 9px;
+  border-bottom: 1px solid #d5e4e4;
+}
+.orders th:nth-child(1) {
+  width: 17%;
+}
+.orders th:nth-child(2) {
+  width: 13%;
+}
+.orders th:nth-child(3) {
+  width: 11%;
+}
+.orders th:nth-child(4) {
+  width: 19%;
+}
+.orders th:nth-child(5) {
+  width: 10%;
+}
+.orders th:nth-child(6) {
+  width: 13%;
+}
+.orders th:nth-child(7) {
+  width: 9%;
+}
+.orders th:nth-child(8) {
+  width: 8%;
+}
+.orders td {
+  padding: 14px 8px;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid #e6eeee;
+}
+.orders tr:nth-child(even) {
+  background: #fafcfc;
+}
+.orders tr:hover {
+  background: #f2f9f8;
+}
+.orders td + td {
+  border-right: 1px solid #edf2f2;
+}
+.orders h2 {
+  font-size: 15px;
+  margin: 0 0 4px;
+}
+.orders small {
+  display: block;
+  font-size: 12px;
+  margin: 4px 0;
+  line-height: 1.8;
+}
+.orders button {
+  white-space: normal;
+  min-height: 32px;
+  font-size: 12px;
+  line-height: 1.6;
+  padding: 5px 7px;
+  gap: 4px;
+  height: auto;
+  max-width: 100%;
+}
+.orders button svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+.orders .tools,
+.editPair {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.orders .tools button {
+  font-size: 11px;
+  padding: 4px;
+  min-height: 28px;
+}
+.orders button[title="حذف"] {
+  color: #b03142;
+}
+.orders .gatewayBtn {
+  color: #006958;
+  border-color: #95d5c7;
+  background: #effaf7;
+}
+.orders .payment {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.orders .payment input {
+  padding: 8px 6px;
+}
+.gatewayOption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.8;
+}
+.gatewayOption input {
+  width: 18px;
+  flex-shrink: 0;
+}
+@media (max-width: 1100px) {
+  .tableWrap {
+    overflow: visible;
+  }
+  .orders,
+  .orders tbody {
+    display: block;
+  }
+  .orders thead {
+    display: none;
+  }
+  .orders tr.job {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-radius: 14px;
+    padding: 12px;
+    border: 1px solid #deeaeb;
+    margin-bottom: 12px;
+    background: white;
+  }
+  .orders td,
+  .orders td + td {
+    display: block;
+    border-right: 0;
+    padding: 9px 5px;
+  }
+  .orders td:first-child,
+  .orders td:nth-child(4) {
+    grid-column: span 2;
+  }
+  .orders td:nth-last-child(-n + 2) {
+    border-bottom: 0;
+  }
+  .orders td:nth-child(5):before,
+  .orders td:nth-child(6):before {
+    display: block;
+    color: #546e77;
+    font-size: 12px;
+    margin-bottom: 5px;
+  }
+  .orders td:nth-child(5):before {
+    content: "درگاه پرداخت";
+  }
+  .orders td:nth-child(6):before {
+    content: "لینک پرداخت";
+  }
+  .orders button,
+  .orders .tools button {
+    min-height: 40px;
+    font-size: 12px;
+  }
+  .orders .tools {
+    margin-top: 8px;
+  }
+  .orders .tools button {
+    flex: auto;
+  }
+}

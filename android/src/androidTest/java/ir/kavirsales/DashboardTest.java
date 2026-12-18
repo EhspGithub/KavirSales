@@ -37,6 +37,10 @@ public class DashboardTest {
         try(ActivityScenario<Main> a=ActivityScenario.launch(Main.class)){
             waitFor(a,"!!window.KavirMobile && !!document.querySelector('.intro')");
             waitFor(a,"document.documentElement.scrollWidth <= innerWidth+1");
+            evaluate(a,"document.querySelector('header button').click()");
+            waitFor(a,"!!document.querySelector('header input[type=password]') && !document.querySelector('header h2 button').disabled");
+            evaluate(a,"document.querySelector('header h2 button').click()");
+            waitFor(a,"!document.querySelector('header form')");
             evaluate(a,"document.querySelector('.intro .primary').click()");
             waitFor(a,"!!document.querySelector('form [list=groups]')");
             evaluate(a,"document.querySelector('form h2 button').click()");
@@ -49,6 +53,7 @@ public class DashboardTest {
                 }catch(Exception e){throw new AssertionError(e);}
             });
             waitFor(a,"document.body.innerText.includes('Test Group')");
+            waitFor(a,"document.querySelectorAll('.orders tbody tr:first-child td').length===8 && document.documentElement.scrollWidth <= innerWidth+1");
             evaluate(a,"document.querySelector('.intro button').click()");
             waitFor(a,"document.querySelectorAll('.batch input').length===2");
             evaluate(a,"document.querySelector('.batch input').click();document.querySelector('.sticky').click()");

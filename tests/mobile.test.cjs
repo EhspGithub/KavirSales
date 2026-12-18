@@ -50,6 +50,9 @@ test("responsive mobile dashboard: choose groups, partial selection, completion 
       pathToFileURL(require("node:path").resolve("out/index.html")).href,
     );
     await p.locator(".job").first().waitFor();
+    await p.getByRole("button", { name: "تلگرام", exact: true }).click();
+    await p.locator("header input[type=password]").waitFor();
+    await p.locator("header form h2 button").click();
     const fits = async () =>
       assert.ok(
         await p.evaluate(
@@ -81,7 +84,10 @@ test("responsive mobile dashboard: choose groups, partial selection, completion 
     await p.waitForFunction(() => window.chosen);
     assert.deepEqual(await p.evaluate(() => window.chosen), ["1", "3"]);
     p.on("dialog", (d) => d.accept());
-    await p.getByText("اتمام خرید", { exact: true }).first().click();
+    await p
+      .getByRole("button", { name: "اتمام خرید", exact: true })
+      .first()
+      .click();
     await p.getByText("تکمیل‌شده • ۲").waitFor();
     await p.getByText("شروع گروهی", { exact: true }).click();
     assert.equal(await p.locator(".batch input").count(), 4);

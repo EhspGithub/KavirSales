@@ -61,14 +61,12 @@ test("after explicit bank rejection use a second bank exactly once", async () =>
       '<div>سبد خرید</div><h3>Smart KB26</h3>165/65R13<div role="group" aria-label="تعداد تایر"><span role="status">۲</span></div><div role="radiogroup" aria-label="انتخاب درگاه پرداخت"><label><input type=radio name=g id=other>صادرات</label><label><input type=radio name=g id=en>اقتصاد نوین</label></div><div role=alert id=msg></div><button onclick="sessionStorage.order=(sessionStorage.order||&quot;&quot;)+(en.checked?1:2);if(en.checked)msg.innerText=&quot;درگاه در دسترس نیست&quot;;else location.href=&quot;' +
       example +
       '&quot;">تایید و پرداخت</button>';
-    await p
-      .context()
-      .route("**/*", (r) =>
-        r.fulfill({
-          contentType: "text/html; charset=utf-8",
-          body: r.request().url() === checkout ? body : "ok",
-        }),
-      );
+    await p.context().route("**/*", (r) =>
+      r.fulfill({
+        contentType: "text/html; charset=utf-8",
+        body: r.request().url() === checkout ? body : "ok",
+      }),
+    );
     await p.goto(checkout);
     const result = await goToGateway(
       p,
@@ -109,6 +107,35 @@ test("unfamiliar fresh error toast retries, quota toast blocks", async () => {
       /blocked/,
     );
     assert.equal(await p.evaluate(() => count), 2);
+  } finally {
+    await b.close();
+  }
+});
+
+test("repeated explicit rejection on two banks reaches Refah once", async () => {
+  const b = await chromium.launch({ channel: "chrome" });
+  try {
+    const p = await b.newPage();
+    const body =
+      '<div>سبد خرید</div><h3>Smart KB26</h3>165/65R13<div role="group" aria-label="تعداد تایر"><span role="status">۲</span></div><div role="radiogroup" aria-label="انتخاب درگاه پرداخت"><label><input type=radio name=g id=refah>رفاه کارگران</label><label><input type=radio name=g id=other>صادرات</label><label><input type=radio name=g id=en>اقتصاد نوین</label></div><div role=alert id=msg></div><button onclick="sessionStorage.order=(sessionStorage.order||&quot;&quot;)+(en.checked?1:other.checked?2:3);if(!refah.checked)msg.innerText=&quot;درگاه در دسترس نیست&quot;;else location.href=&quot;' +
+      example +
+      '&quot;">تایید و پرداخت</button>';
+    await p.context().route("**/*", (r) =>
+      r.fulfill({
+        contentType: "text/html; charset=utf-8",
+        body: r.request().url() === checkout ? body : "ok",
+      }),
+    );
+    await p.goto(checkout);
+    const result = await goToGateway(
+      p,
+      { size: "165/65R13", model: "Smart KB26" },
+      2,
+      () => true,
+    );
+    assert.equal(result.link, example);
+    await p.goto(checkout);
+    assert.equal(await p.evaluate(() => sessionStorage.order), "123");
   } finally {
     await b.close();
   }

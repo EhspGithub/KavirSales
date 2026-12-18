@@ -245,7 +245,7 @@ export function tone(msg: string) {
   if (msg.startsWith("در سبد • ") && msg.endsWith("• پرداخت دستی"))
     return "confirmed";
   if (
-    /ناموجود|اتمام موجودی|ناموفق|محدودیت درخواست|خطا|پیدا نشد|برقرار نشد/.test(
+    /حد مجاز|تأیید نشد|ناموجود|اتمام موجودی|ناموفق|محدودیت درخواست|خطا|پیدا نشد|برقرار نشد/.test(
       msg,
     )
   )
@@ -280,6 +280,16 @@ export function reusableCandidate(value: string, method: string) {
       u.pathname.split("/").some((part) => /^(?=.*\d)[\w-]{20,}$/.test(part)))
   );
 }
+export const paymentLimitMessage =
+  "تعداد دفعات برای پرداخت از حد مجاز بیشتر می‌باشد.";
+function checkLimit(text: string) {
+  if (
+    /تعداددفعات(?:برای)?پرداختازحدمجازبیشتر/.test(
+      normalize(text).replace(/ي/g, "ی"),
+    )
+  )
+    throw Error("paymentLimit");
+}
 export async function goToGateway(
   p: Page,
   choice: Choice,
@@ -287,6 +297,7 @@ export async function goToGateway(
   active: () => boolean,
 ) {
   if (!active() || !at(p, checkout) || !qty) throw Error("checkout");
+  checkLimit(await p.locator("body").innerText({ timeout: 2000 }));
   const group = p.getByRole("radiogroup", { name: /انتخاب درگاه پرداخت/ });
   const choices = [
     /^(?:بانک\s*)?اقتصاد\s*نوین$/,
@@ -349,9 +360,41 @@ async function attemptGateway(
   try {
     if (!active() || !at(p, checkout)) throw Error("checkout");
     const alerts = p.locator(
-      "[role=alert]:visible,.swal2-popup:visible,.toast-error:visible,.alert-danger:visible",
+      "[role=alert]:visible,.swal2-popup:visible,.swal2-title:visible,.toast:visible,.toast-error:visible,.alert-danger:visible",
     );
     const before = await alerts.allInnerTexts();
+    await p.evaluate(() => {
+      const state = window as any;
+      state.__gatewayChanged = false;
+      state.__gatewayObserver?.disconnect();
+      state.__gatewayObserver = new MutationObserver((records) => {
+        for (const record of records) {
+          const el =
+            record.target instanceof Element
+              ? record.target
+              : record.target.parentElement;
+          const selector =
+            "[role=alert],.swal2-popup,.swal2-title,.toast,.toast-error,.alert-danger";
+          if (
+            el?.closest(selector) ||
+            Array.from(record.addedNodes).some(
+              (n) =>
+                n instanceof Element &&
+                (n.matches(selector) || n.querySelector(selector)),
+            )
+          ) {
+            state.__gatewayChanged = true;
+            break;
+          }
+        }
+      });
+      state.__gatewayObserver.observe(document.body, {
+        subtree: true,
+        characterData: true,
+        childList: true,
+      });
+    });
+    checkLimit(before.join(" "));
     if (!active() || !at(p, checkout)) throw Error("checkout");
     await next.click({ timeout: 2400, noWaitAfter: true });
     const until = Date.now() + 15000;
@@ -364,6 +407,15 @@ async function attemptGateway(
         await tab.waitForLoadState("domcontentloaded", { timeout: 6000 });
         await tab.waitForTimeout(400);
         if (!active() || tab.isClosed() || tab.url() !== url) continue;
+        const bankText = await tab.locator("body").innerText({ timeout: 2000 });
+        checkLimit(bankText);
+        if (
+          /تراکنش نامعتبر|درگاه در دسترس نیست|خطا در انتقال|سرویس در دسترس نیست|invalid transaction|bad gateway|service unavailable/i.test(
+            bankText,
+          )
+        )
+          throw Error("gateway");
+        if (tab.url() !== url) continue;
         return {
           tab,
           link:
@@ -380,9 +432,21 @@ async function attemptGateway(
         active() &&
         context.pages().every((t) => existing.has(t))
       ) {
-        const errors = (await alerts.allInnerTexts().catch(() => [])).filter(
-          (t) => !before.includes(t),
+        const messages = await alerts.allInnerTexts().catch(() => []);
+        checkLimit(messages.join(" "));
+        checkLimit(
+          await p
+            .locator("body")
+            .innerText({ timeout: 450 })
+            .catch(() => ""),
         );
+        const repeated =
+          messages.length === 1 &&
+          before.length === 1 &&
+          (await p
+            .evaluate(() => !!(window as any).__gatewayChanged)
+            .catch(() => false));
+        const errors = messages.filter((t) => repeated || !before.includes(t));
         if (
           errors.some((t) =>
             /محدودیت|سهمیه|ثبت شد|پرداخت شد|کپچا|منقضی/.test(t),
@@ -403,8 +467,10 @@ async function attemptGateway(
             at(p, checkout) &&
             context.pages().every((t) => existing.has(t)) &&
             navigations.size === 0
-          )
+          ) {
+            checkLimit(await p.locator("body").innerText({ timeout: 1000 }));
             throw Error("gatewayRejected");
+          }
         }
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -412,5 +478,11 @@ async function attemptGateway(
     throw Error("gateway");
   } finally {
     context.off("request", track);
+    if (at(p, checkout))
+      await p
+        .evaluate(() => {
+          (window as any).__gatewayObserver?.disconnect();
+        })
+        .catch(() => {});
   }
 }

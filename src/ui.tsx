@@ -27,6 +27,7 @@ import type { Account } from "./shop";
 import { pageWatchStart } from "./timing";
 import { scheduleStart, tone } from "./shop";
 type Row = Account & {
+  gatewayError?: string;
   paymentKey?: string;
   sent?: boolean;
   delivery?: string;
@@ -355,56 +356,89 @@ function Payment({ job }: { job: Row }) {
       setBusy(false);
     }
   }
+  const [copied, mark] = useState(false);
   return (
-    <div className="payment">
-      {job.delivery && <small>{job.delivery}</small>}
-      {job.payment === "link" && link && !job.sent && !job.busy && (
+    <>
+      <td>
         <button
+          className="gatewayBtn"
+          disabled={busy || job.busy}
           type="button"
-          disabled={busy}
-          onClick={async () => {
-            setBusy(true);
-            setError("");
-            try {
-              const r = await api.call("sendPayment", {
-                id: job.id,
-                key: job.paymentKey,
-              });
-              setError(r?.error || "");
-            } finally {
-              setBusy(false);
-            }
-          }}
+          onClick={go}
         >
-          ارسال به تلگرام
-        </button>
-      )}
-      <button disabled={busy || job.busy} type="button" onClick={go}>
-        {busy
-          ? "در حال بررسی سبد…"
-          : job.payment
+          {job.payment
             ? "نمایش درگاه"
-            : "رفتن به درگاه پرداخت"}
-      </button>
-      {job.payment === "link" && link && (
-        <>
-          <label>
-            نشانی موقت درگاه
-            <input
-              dir="ltr"
-              readOnly
-              value={link}
-              onClick={(e) => e.currentTarget.select()}
-            />
-          </label>
-          <small>قابل استفاده بودن در مرورگر دیگر تضمین نشده است.</small>
-        </>
-      )}
-      {job.payment === "tab" && (
-        <small>پرداخت در همان مرورگر • لینک مستقل تأیید نشد</small>
-      )}
-      {error && <small role="alert">{error}</small>}
-    </div>
+            : busy || job.busy
+              ? "در حال بررسی…"
+              : "رفتن به درگاه پرداخت"}
+        </button>
+      </td>
+      <td>
+        <div className="payment">
+          {job.payment === "link" && link ? (
+            <>
+              <input
+                aria-label="لینک پرداخت"
+                dir="ltr"
+                readOnly
+                value={link}
+                onClick={(e) => e.currentTarget.select()}
+              />
+              <button
+                type="button"
+                onClick={async (e) => {
+                  const field = e.currentTarget
+                    .previousElementSibling as HTMLInputElement;
+                  try {
+                    await navigator.clipboard.writeText(link);
+                  } catch {
+                    field.focus();
+                    field.select();
+                    if (!document.execCommand("copy")) {
+                      setError("لینک را انتخاب و دستی کپی کنید");
+                      return;
+                    }
+                  }
+                  mark(true);
+                  setTimeout(() => mark(false), 2000);
+                }}
+              >
+                {copied ? "کپی شد" : "کپی لینک"}
+              </button>
+            </>
+          ) : job.payment === "tab" ? (
+            <small>پرداخت در همان مرورگر</small>
+          ) : (
+            "—"
+          )}
+          {job.payment === "link" && link && !job.sent && !job.busy && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setError("");
+                try {
+                  const r = await api.call("sendPayment", {
+                    id: job.id,
+                    key: job.paymentKey,
+                  });
+                  setError(r?.error || "");
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              ارسال به تلگرام
+            </button>
+          )}
+
+          {error && error !== job.gatewayError && (
+            <small role="alert">{error}</small>
+          )}
+        </div>
+      </td>
+    </>
   );
 }
 const clock = (d: string | number) =>
@@ -755,7 +789,7 @@ function Dashboard() {
   return (
     <main>
       <header>
-        {!mobile && <TelegramSettings />}
+        <TelegramSettings />
         <div className="brand">
           <Disc3 size={35} /> کویر <small>دستیار خرید تایر</small>
           <b className="version" dir="ltr">
@@ -963,171 +997,230 @@ function Dashboard() {
         ) : !visible.length ? (
           <p className="empty">حسابی در این بخش نیست.</p>
         ) : (
-          visible.map((j) => (
-            <div key={j.id} className="job">
-              <div className="summary">
-                <div>
-                  <h2>{j.name}</h2>
-                  {!mobile &&
-                    !j.completed &&
+          <div className="tableWrap">
+            <table className="orders">
+              <thead>
+                <tr>
+                  {[
+                    "نام و نام خانوادگی",
+                    "مدل، سایز و تعداد",
+                    "موجودی",
+                    "توضیحات",
+                    "درگاه پرداخت",
+                    "لینک پرداخت",
+                    "اتمام خرید",
+                    "مدیریت",
+                  ].map((t) => (
+                    <th key={t} scope="col">
+                      {t}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {visible.map((j) => (
+                  <tr key={j.id} className="job">
+                    <td>
+                      <h2>{j.name}</h2>
+                      <span className="tag">{j.group || "بدون گروه"}</span>
+                      <small>
+                        {j.online
+                          ? "صفحه خرید باز است"
+                          : j.opened
+                            ? "مرورگر باز است"
+                            : "مرورگر بسته است"}
+                      </small>
+                      <div className="tools">
+                        <button onClick={() => run("open", { id: j.id })}>
+                          <ExternalLink />
+                          {j.opened
+                            ? "نمایش مرورگر"
+                            : mobile
+                              ? "نمایش سایت"
+                              : "ورود در Chrome"}
+                        </button>
+                        {!j.completed && (
+                          <>
+                            {" "}
+                            {!mobile && (
+                              <button
+                                disabled={
+                                  !j.online || !!j.armed || j.busy || !!j.lock
+                                }
+                                onClick={() => run("check", { id: j.id })}
+                              >
+                                <ScanSearch />
+                                تطبیق صفحه
+                              </button>
+                            )}
+                            {j.armed ? (
+                              <button
+                                className="stop"
+                                onClick={() => run("stop", { id: j.id })}
+                              >
+                                <Square />
+                                توقف
+                              </button>
+                            ) : j.lock ? (
+                              <button
+                                disabled={j.busy}
+                                onClick={() =>
+                                  confirm(
+                                    "این قفل فقط جلوی افزودن دوباره توسط برنامه را می‌گیرد. برداشتن آن سبد سایت را تغییر نمی‌دهد. سبد و سفارش قبلی را بررسی کرده‌اید و قصد تلاش دوباره دارید؟",
+                                  ) && run("reset", { id: j.id })
+                                }
+                              >
+                                <LockKeyhole />
+                                رفع قفل تکرار
+                              </button>
+                            ) : (
+                              <button
+                                className="primary"
+                                disabled={!j.configured || j.busy}
+                                onClick={() => {
+                                  warn("");
+                                  schedule([j]);
+                                }}
+                              >
+                                <Play />
+                                شروع
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </td>
+                    <td>
+                      <b dir="ltr">{j.model || "اولین مدل موجود"}</b>
+                      <small>
+                        <bdi dir="ltr">{j.size}</bdi> •{" "}
+                        {j.qty ? fa(j.qty) + " حلقه" : "تعداد سایت"}
+                      </small>
+                    </td>
+                    <td>
+                      <b className={tone(j.stock)}>{j.stock}</b>
+                      <small>آخرین بررسی {j.last ? clock(j.last) : "—"}</small>
+                    </td>
+                    <td>
+                      <b className={j.armed ? "green" : ""}>
+                        {j.completed
+                          ? "خرید تکمیل شد"
+                          : j.armed
+                            ? now < j.start
+                              ? now < pageWatchStart(j.start)
+                                ? "پایش از " + clock(pageWatchStart(j.start))
+                                : "تا عرضه • " + clock(j.start)
+                              : "تا " + clock(j.end)
+                            : j.lock
+                              ? "جلوگیری از تکرار"
+                              : !j.configured
+                                ? "تکمیل مشخصات"
+                                : j.hasCode
+                                  ? "کد آماده است"
+                                  : "غیرفعال"}
+                      </b>
+                      <small className={tone(j.lock || j.phase)}>
+                        {j.lock || j.phase}
+                      </small>
+
+                      {j.gatewayError && (
+                        <small role="alert" className="failed">
+                          {j.gatewayError}
+                        </small>
+                      )}
+                      {j.delivery && (
+                        <small
+                          className={
+                            j.delivery.includes("تأیید نشد")
+                              ? "failed"
+                              : j.sent
+                                ? "confirmed"
+                                : ""
+                          }
+                        >
+                          {j.delivery}
+                        </small>
+                      )}
+                    </td>
+                    {!j.completed &&
                     j.lock.startsWith("در سبد •") &&
-                    j.lock.endsWith("• پرداخت دستی") && <Payment job={j} />}
-                  <span className="tag">{j.group || "بدون گروه"}</span>
-                  <small>
-                    {j.online
-                      ? "صفحه خرید باز است"
-                      : j.opened
-                        ? "مرورگر باز است"
-                        : "مرورگر بسته است"}
-                  </small>
-                </div>
-                <div>
-                  <b dir="ltr">{j.model || "اولین مدل موجود"}</b>
-                  <small>
-                    <bdi dir="ltr">{j.size}</bdi> •{" "}
-                    {j.qty ? fa(j.qty) + " حلقه" : "تعداد سایت"}
-                  </small>
-                </div>
-                <div>
-                  <b className={tone(j.stock)}>{j.stock}</b>
-                  <small>آخرین بررسی {j.last ? clock(j.last) : "—"}</small>
-                </div>
-                <div>
-                  <b className={j.armed ? "green" : ""}>
-                    {j.completed
-                      ? "خرید تکمیل شد"
-                      : j.armed
-                        ? now < j.start
-                          ? now < pageWatchStart(j.start)
-                            ? "پایش از " + clock(pageWatchStart(j.start))
-                            : "تا عرضه • " + clock(j.start)
-                          : "تا " + clock(j.end)
-                        : j.lock
-                          ? "جلوگیری از تکرار"
-                          : !j.configured
-                            ? "تکمیل مشخصات"
-                            : j.hasCode
-                              ? "کد آماده است"
-                              : "غیرفعال"}
-                  </b>
-                  <small className={tone(j.busy ? j.phase : j.lock || j.phase)}>
-                    {j.busy ? j.phase : j.lock || j.phase}
-                  </small>
-                </div>
-              </div>
-              <div className="actions">
-                <button onClick={() => run("open", { id: j.id })}>
-                  <ExternalLink />
-                  {j.opened
-                    ? "نمایش مرورگر"
-                    : mobile
-                      ? "نمایش سایت"
-                      : "ورود در Chrome"}
-                </button>
-                {!j.completed && (
-                  <>
-                    {" "}
-                    {!mobile && (
-                      <button
-                        disabled={!j.online || !!j.armed || j.busy || !!j.lock}
-                        onClick={() => run("check", { id: j.id })}
-                      >
-                        <ScanSearch />
-                        تطبیق صفحه
-                      </button>
+                    j.lock.endsWith("• پرداخت دستی") ? (
+                      <Payment key={j.paymentKey || j.id} job={j} />
+                    ) : (
+                      <>
+                        <td>—</td>
+                        <td>—</td>
+                      </>
                     )}
-                    {j.armed ? (
+                    <td>
                       <button
-                        className="stop"
-                        onClick={() => run("stop", { id: j.id })}
-                      >
-                        <Square />
-                        توقف
-                      </button>
-                    ) : j.lock ? (
-                      <button
-                        disabled={j.busy}
+                        className="complete"
+                        disabled={!!j.armed || j.busy}
                         onClick={() =>
                           confirm(
-                            "این قفل فقط جلوی افزودن دوباره توسط برنامه را می‌گیرد. برداشتن آن سبد سایت را تغییر نمی‌دهد. سبد و سفارش قبلی را بررسی کرده‌اید و قصد تلاش دوباره دارید؟",
-                          ) && run("reset", { id: j.id })
+                            j.completed
+                              ? "حساب به فهرست برگردد؟ قفل سبد تغییری نمی‌کند."
+                              : "خرید این فرد تمام شده است؟ از شروع‌های بعدی کنار گذاشته می‌شود و سبد سایت تغییر نمی‌کند.",
+                          ) &&
+                          run("completion", {
+                            id: j.id,
+                            completed: !j.completed,
+                          })
                         }
                       >
-                        <LockKeyhole />
-                        رفع قفل تکرار
+                        {j.completed ? "بازگشت به فهرست" : "اتمام خرید"}
                       </button>
-                    ) : (
-                      <button
-                        className="primary"
-                        disabled={!j.configured || j.busy}
-                        onClick={() => {
-                          warn("");
-                          schedule([j]);
-                        }}
-                      >
-                        <Play />
-                        شروع
-                      </button>
-                    )}
-                  </>
-                )}
-                <button
-                  className="complete"
-                  disabled={!!j.armed || j.busy}
-                  onClick={() =>
-                    confirm(
-                      j.completed
-                        ? "حساب به فهرست برگردد؟ قفل سبد تغییری نمی‌کند."
-                        : "خرید این فرد تمام شده است؟ از شروع‌های بعدی کنار گذاشته می‌شود و سبد سایت تغییر نمی‌کند.",
-                    ) &&
-                    run("completion", { id: j.id, completed: !j.completed })
-                  }
-                >
-                  {j.completed ? "بازگشت به فهرست" : "اتمام خرید"}
-                </button>
-                <span />
-                <button
-                  title="ویرایش"
-                  disabled={j.completed || !!j.armed || j.busy || !!j.lock}
-                  onClick={async () => {
-                    warn("");
-                    const info = await api.call("edit", { id: j.id });
-                    if (typeof info?.user !== "string") {
-                      warn(info?.error || "خواندن حساب ممکن نشد");
-                      return;
-                    }
-                    form({
-                      ...empty,
-                      make: j.make || "",
-                      car: j.car || "",
-                      saved: info.saved,
-                      id: j.id,
-                      name: j.name,
-                      group: j.group || "",
-                      qty: j.qty,
-                      model: j.model,
-                      size: j.size,
-                      user: info.user,
-                      code: "",
-                    });
-                  }}
-                >
-                  <Pencil />
-                </button>
-                <button
-                  title="حذف"
-                  disabled={!!j.armed || j.busy}
-                  onClick={() =>
-                    confirm(
-                      "نشست، گزارش و قفل محلی این حساب حذف شود؟ سبد سایت تغییر نمی‌کند.",
-                    ) && run("delete", { id: j.id })
-                  }
-                >
-                  <Trash2 />
-                </button>
-              </div>
-            </div>
-          ))
+                    </td>
+                    <td>
+                      <div className="editPair">
+                        <button
+                          title="ویرایش"
+                          disabled={
+                            j.completed || !!j.armed || j.busy || !!j.lock
+                          }
+                          onClick={async () => {
+                            warn("");
+                            const info = await api.call("edit", { id: j.id });
+                            if (typeof info?.user !== "string") {
+                              warn(info?.error || "خواندن حساب ممکن نشد");
+                              return;
+                            }
+                            form({
+                              ...empty,
+                              make: j.make || "",
+                              car: j.car || "",
+                              saved: info.saved,
+                              id: j.id,
+                              name: j.name,
+                              group: j.group || "",
+                              qty: j.qty,
+                              model: j.model,
+                              size: j.size,
+                              user: info.user,
+                              code: "",
+                            });
+                          }}
+                        >
+                          <Pencil />
+                        </button>
+                        <button
+                          title="حذف"
+                          disabled={!!j.armed || j.busy}
+                          onClick={() =>
+                            confirm(
+                              "نشست، گزارش و قفل محلی این حساب حذف شود؟ سبد سایت تغییر نمی‌کند.",
+                            ) && run("delete", { id: j.id })
+                          }
+                        >
+                          <Trash2 />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </article>
       <p className="tip">
@@ -1299,8 +1392,8 @@ function Dashboard() {
                     فقط آزمایش ورود و تطبیق
                   </button>
                 )}
-                {!mobile && (
-                  <label className="agree">
+                {
+                  <label className="gatewayOption">
                     <input
                       type="checkbox"
                       checked={autoGateway}
@@ -1310,7 +1403,7 @@ function Dashboard() {
                     صورت فعال بودن ارسال خودکار تلگرام، لینک ارسال می‌شود.
                     پرداخت دستی است.
                   </label>
-                )}
+                }
                 <label className="agree">
                   <input type="checkbox" required />
                   اجازه پایش و افزودن به سبد برای این حساب‌ها را طبق شرایط

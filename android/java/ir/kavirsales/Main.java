@@ -21,7 +21,13 @@ public class Main extends Activity {
     boolean multi;
     final ArrayList<Order> orders=new ArrayList<>();
     final ArrayList<JSONObject> logs=new ArrayList<>();
-    String login,script,cart,outcome;
+    String login,script,cart,outcome,gatewayScript;
+final Telegram telegram=new Telegram();
+@Override protected void onDestroy(){
+    for(Order o:orders)o.gateway.reset();
+    telegram.queue.shutdownNow();
+    super.onDestroy();
+}
     long nextRefresh;
     static long watchDelay(long now,long start) {
         return Math.max(0,start-10000L-now);
@@ -41,7 +47,7 @@ public class Main extends Activity {
         super.onCreate(bundle);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-        try{login=asset("login.js");script=asset("watch.js");cart=asset("cart.js");outcome=asset("outcome.js");}
+        telegram.init(this);try{gatewayScript=asset("gateway.js");login=asset("login.js");script=asset("watch.js");cart=asset("cart.js");outcome=asset("outcome.js");}
         catch(Exception e){message("خطای بارگذاری");finish();return;}
         root=new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -116,7 +122,7 @@ public class Main extends Activity {
             }
             if(selected.isEmpty()||selected.size()!=ids.length())return reply("انتخاب را بررسی کنید");
             if(selected.size()+active>(multi?2:1))return reply(multi?"در گوشی حداکثر دو حساب هم‌زمان انتخاب کنید":"این WebView فقط یک حساب هم‌زمان را پشتیبانی می‌کند");
-            for(Order o:selected)o.ensureWeb();
+            for(Order o:selected){o.ensureWeb();o.gateway.auto=x.optBoolean("autoGateway",true);}
             startOrders(selected,x.getInt("minutes"),x.optString("time"));
             return ok;
         }
@@ -131,13 +137,20 @@ public class Main extends Activity {
             if(o.web.getUrl()==null&&!o.armed)o.web.loadUrl("https://kavirtire.ir/esale/login");
             return ok;
         }
-        if(o!=null&&o.armed)return reply("ابتدا پایش را متوقف کنید");
-        if(o!=null&&!o.completed&&!o.locked()&&action.equals("edit"))return new JSONObject().put("user",o.user).put("saved",o.hasCode());
+        if(o!=null&&action.equals("paymentLink"))return ok.put("link",o.gateway.valid()&&Gateway.shareable(o.gateway.link)?o.gateway.link:"");
+if(o!=null&&o.gateway.busy)return reply("در حال بررسی درگاه");
+if(o!=null&&o.armed)return reply("ابتدا پایش را متوقف کنید");
+        if(o!=null&&!o.completed&&o.locked()&&action.equals("payment")){o.gateway.start();return ok;}
+if(o!=null&&action.equals("sendPayment")){
+ if(!o.gateway.valid()||o.gateway.sent||!o.gateway.key.equals(x.optString("key")))return reply("لینک معتبر نیست یا قبلاً ارسال شده است");
+ o.gateway.send(true);return ok;
+}
+if(o!=null&&!o.completed&&!o.locked()&&action.equals("edit"))return new JSONObject().put("user",o.user).put("saved",o.hasCode());
         if(o!=null&&!o.completed&&!o.locked()&&action.equals("reveal"))return new JSONObject().put("code",o.daily());
         if(o!=null&&action.equals("completion")){
             o.completed=x.getBoolean("completed");
             o.prefs.edit().putBoolean("completed",o.completed).apply();
-            if(o.completed){o.code="";o.prefs.edit().remove("daily").remove("expires").apply();}
+            if(o.completed){o.gateway.reset();o.code="";o.prefs.edit().remove("daily").remove("expires").apply();}
             o.record(o.completed?"خرید تکمیل شد • خارج از پایش":"بازگشت به فهرست حساب‌ها");
             return ok;
         }
@@ -156,7 +169,7 @@ public class Main extends Activity {
         if(o!=null&&o.completed)return reply("ابتدا حساب را به فهرست برگردانید");
         if(o!=null&&action.equals("reset")){
             if(!o.prefs.edit().remove("lock").remove("result").commit())return reply("خطای ذخیره");
-            o.record("قفل برداشته شد");return ok;
+            o.gateway.reset();o.record("قفل برداشته شد");return ok;
         }
         if(!action.equals("save")||(o==null&&!x.optString("id").isEmpty())||(o!=null&&o.locked()))return reply("حساب قابل ویرایش نیست");
         String id=digits(x.optString("user")),name=x.getString("name").trim(),group=x.optString("group").trim();
@@ -207,10 +220,13 @@ public class Main extends Activity {
         }catch(Exception e){message("زمان مثل ۱۴:۳۰ و مدت از ۱ تا ۱۴۴۰ دقیقه");}
     }
     protected void onPause(){
-        for(Order o:orders)if(o.armed)o.stop("خروج از برنامه، پایش متوقف شد");
+        for(Order o:orders){
+            if(o.armed)o.stop("خروج از برنامه، پایش متوقف شد");
+            if(o.gateway.busy&&o.gateway.link.isEmpty())o.gateway.fail("بررسی درگاه متوقف شد • صفحه را بررسی کنید");
+        }
         super.onPause();
     }
-    class Order {
+    class Order { final Gateway gateway=new Gateway(Main.this,this);
         WebView web;
         TextView status;
         SharedPreferences prefs;
@@ -232,7 +248,10 @@ public class Main extends Activity {
             if(phase.startsWith(summary()+" • "))phase=phase.substring(summary().length()+3);
             return new JSONObject().put("id",""+slot).put("name",name).put("model",model).put("size",size).put("qty",qty)
                 .put("group",group).put("completed",completed).put("phase",phase).put("stock",stock.isEmpty()?"—":stock)
-                .put("armed",armed?"yes":"").put("busy",armed).put("configured",!user.isEmpty()).put("hasCode",hasCode()).put("make",prefs.getString("make","")).put("car",prefs.getString("car",""))
+                .put("armed",armed?"yes":"").put("busy",armed||gateway.busy)
+.put("gatewayError",gateway.error).put("delivery",gateway.delivery)
+.put("sent",gateway.sent).put("paymentKey",gateway.valid()?gateway.key:"")
+.put("payment",gateway.valid()?(Gateway.shareable(gateway.link)?"link":"tab"):"").put("configured",!user.isEmpty()).put("hasCode",hasCode()).put("make",prefs.getString("make","")).put("car",prefs.getString("car",""))
                 .put("last",last).put("start",start).put("end",end).put("opened",web!=null).put("online",web!=null&&listing.equals(web.getUrl()))
                 .put("lock",locked()?prefs.getString("result","سبد را بررسی کنید"):"");
         }
@@ -265,8 +284,12 @@ public class Main extends Activity {
                     if(armed&&prepared&&!locked()&&!listing.equals(url))stop("صفحه تغییر کرد. سبد را بررسی کنید");
                 }
                 public void onPageFinished(WebView w,String url){loading=false;}
+                public void onReceivedError(WebView w,WebResourceRequest r,WebResourceError e){
+                    if(gateway.busy&&r.isForMainFrame()&&gateway.link.isEmpty())gateway.fail("خطای بارگذاری درگاه");
+                }
                 public void onReceivedHttpError(WebView w,WebResourceRequest r,WebResourceResponse response){
-                    if(armed&&response.getStatusCode()==429)for(Order o:orders)if(o.armed)o.stop("محدودیت درخواست");
+                    if(gateway.busy&&r.isForMainFrame()&&gateway.link.isEmpty())gateway.fail("خطای بارگذاری درگاه");
+if(armed&&response.getStatusCode()==429)for(Order o:orders)if(o.armed)o.stop("محدودیت درخواست");
                 }
             });
             web.setVisibility(View.INVISIBLE);
@@ -350,7 +373,12 @@ public class Main extends Activity {
         web.evaluateJavascript(cart+param,raw->{
             if(!armed||id!=generation)return;
             String value=raw==null?"":raw.replace("\"","");
-            if(value.startsWith("done")){stop("در سبد • "+value.substring(4)+" حلقه • "+target+" • پرداخت دستی");return;}
+            if(value.matches("done[0-9]+")){
+ gateway.qty=Integer.parseInt(value.substring(4));gateway.model=target;
+ stop("در سبد • "+value.substring(4)+" حلقه • "+target+" • پرداخت دستی");
+ if(gateway.auto)gateway.start();
+ return;
+}
             if(value.startsWith("limit")){stop("در سبد "+value.substring(5)+" حلقه • بررسی دستی");return;}
             int next=value.startsWith("step")?Integer.parseInt(value.substring(4)):prev;
             web.postDelayed(()->verifyCart(id,next,deadline),220);

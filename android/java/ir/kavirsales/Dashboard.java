@@ -77,7 +77,22 @@ final class Dashboard {
             if(!main||!"https".equals(origin.getScheme())||!"appassets.androidplatform.net".equals(origin.getHost()))return;
             try{
                 JSONObject call=new JSONObject(msg.getData());
-                JSONObject result;
+                if(call.getString("action").startsWith("tg")){
+ final String action=call.getString("action");
+ final JSONObject input=call.getJSONObject("input");
+ final int id=call.getInt("id");
+ activity.telegram.queue.execute(()->{
+   JSONObject data;
+   try{data=activity.telegram.settings(action,input);}
+   catch(Exception failure){data=new JSONObject();try{data.put("error","اتصال تلگرام انجام نشد. توکن و شبکه را بررسی کنید.");}catch(JSONException ignored){}}
+   final JSONObject result=data;
+   activity.runOnUiThread(()->{
+      if(activity.isDestroyed())return;
+      try{proxy.postMessage(new JSONObject().put("id",id).put("result",result).toString());}catch(JSONException ignored){}
+   });
+ });return;
+}
+JSONObject result;
                 try{result=activity.command(call.getString("action"),call.getJSONObject("input"));}
                 catch(Exception ex){result=activity.reply("اجرای درخواست ممکن نشد. مشخصات و نسخه WebView را بررسی کنید.");}
                 proxy.postMessage(new JSONObject().put("id",call.getInt("id")).put("result",result).toString());
