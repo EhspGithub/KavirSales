@@ -26,6 +26,7 @@ import type { Account } from "./shop";
 import { pageWatchStart } from "./timing";
 import { scheduleStart, tone } from "./shop";
 type Row = Account & {
+  manualGateway?: boolean;
   gatewayError?: string;
   paymentKey?: string;
   sent?: boolean;
@@ -236,7 +237,7 @@ function AccountFields({
           onChange={(e) => {
             see(false);
             reveal("");
-            change({ ...v, user: e.target.value, code: "", clearCode: true });
+            change({ ...v, user: e.target.value, code: v.id ? "" : v.code, clearCode: true });
           }}
         />
       </label>
@@ -275,7 +276,7 @@ function AccountFields({
         </button>
       </div>
       <div className="codeHint">
-        <small>ذخیرهٔ رمزگذاری‌شده تا ۲۴ ساعت</small>
+        <small>{saved || v.code.trim() ? "ذخیرهٔ رمزگذاری‌شده تا ۲۴ ساعت" : "بدون رمز روزانه، در صورت نیاز به ورود باید رمز را دستی وارد کنید."}</small>
         {saved && (
           <button
             type="button"
@@ -343,12 +344,14 @@ function Payment({ job }: { job: Row }) {
       live = false;
     };
   }, [job.payment, job.id, job.paymentKey]);
-  async function go() {
+  async function go(manual = false) {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
-      const result = await api.call("payment", { id: job.id });
+      const result = await api.call(manual ? "observeGateway" : "payment", {
+        id: job.id,
+      });
       setLink(result?.link || "");
       setError(result?.error || "");
     } finally {
@@ -359,18 +362,38 @@ function Payment({ job }: { job: Row }) {
   return (
     <>
       <td>
-        <button
-          className="gatewayBtn"
-          disabled={busy || job.busy}
-          type="button"
-          onClick={go}
-        >
-          {job.payment
-            ? "نمایش درگاه"
-            : busy || job.busy
-              ? "در حال بررسی…"
-              : "رفتن به درگاه پرداخت"}
-        </button>
+        {(!job.manualGateway || job.payment) && (
+          <button
+            className="gatewayBtn"
+            disabled={busy || job.busy}
+            type="button"
+            onClick={() => go()}
+          >
+            {job.payment
+              ? "نمایش درگاه"
+              : busy || job.busy
+                ? "در حال بررسی…"
+                : "رفتن به درگاه پرداخت"}
+          </button>
+        )}
+        {!mobile && !job.payment && (
+          <>
+            <button
+              className="gatewayBtn"
+              type="button"
+              disabled={busy || job.busy}
+              onClick={() => go(true)}
+            >
+              {busy ? "در حال بررسی…" : "دریافت لینک دستی"}
+            </button>
+            {job.manualGateway && (
+              <small>
+                ابتدا این دکمه را بزنید. اگر سایت اجازه داد، تا ۹۰ ثانیه در همان
+                سبد به درگاه بروید.
+              </small>
+            )}
+          </>
+        )}
       </td>
       <td>
         <div className="payment">
@@ -1117,7 +1140,7 @@ function Dashboard() {
                                 ? "تکمیل مشخصات"
                                 : j.hasCode
                                   ? "کد آماده است"
-                                  : "غیرفعال"}
+                                  : "بدون رمز روزانه"}
                       </b>
                       <small className={tone(j.lock || j.phase)}>
                         {j.lock || j.phase}

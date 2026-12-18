@@ -191,7 +191,92 @@ export async function refresh(p: Page) {
 const cartStep: (
   x: Choice & { qty: number; previous: number },
 ) => string = require("./cart.js");
+// Observe browser activity only. Keep neither the request body nor the URL in diagnostics.
+type StoreTraffic = {
+  pending: Set<import("playwright-core").Request>;
+  changed: number;
+  failure?: string;
+};
+const trafficByPage = new WeakMap<Page, StoreTraffic>();
+function storeTraffic(p: Page) {
+  const existing = trafficByPage.get(p);
+  if (existing) return existing;
+  const state: StoreTraffic = {
+    pending: new Set(),
+    changed: performance.now(),
+  };
+  trafficByPage.set(p, state);
+  const relevant = (req: import("playwright-core").Request) =>
+    req.url().startsWith(origin + "/") &&
+    (req.resourceType() === "fetch" ||
+      req.resourceType() === "xhr" ||
+      (req.isNavigationRequest() && req.resourceType() === "document"));
+  p.on("request", (r) => {
+    if (!relevant(r)) return;
+    state.changed = performance.now();
+    state.pending.add(r);
+  });
+  p.on("response", (r) => {
+    if (state.pending.has(r.request()) && r.status() >= 400) {
+      state.failure = r.status() === 429 ? "http429" : "storeHTTP" + r.status();
+    }
+  });
+  const done = (req: import("playwright-core").Request) => {
+    if (state.pending.delete(req)) state.changed = performance.now();
+  };
+  p.on("requestfinished", done);
+  p.on("requestfailed", (req) => {
+    if (state.pending.has(req) && req.method() !== "GET")
+      state.failure ??= "storeInterrupted";
+    done(req);
+  });
+  return state;
+}
+function ensureStore(state: StoreTraffic) {
+  if (state.failure) throw Error(state.failure);
+}
+async function settleCheckout(p: Page, active: () => boolean, bank?: Locator) {
+  const state = storeTraffic(p);
+  const until = performance.now() + 8000;
+  let last = "",
+    since = performance.now();
+  do {
+    if (!active() || !at(p, checkout)) throw Error("checkout");
+    const view = await p.evaluate(() => {
+      const body = document.body.innerText;
+      const busy = !!document.querySelector(
+        "main[aria-busy=true],form[aria-busy=true],[role=radiogroup][aria-busy=true]",
+      );
+      return { body, busy };
+    });
+    checkLimit(view.body);
+    if (/مشکلی در پردازش درخواست|خطا در پردازش سبد/.test(view.body))
+      throw Error("storeInterrupted");
+    ensureStore(state);
+    const stableText = view.body.replace(
+      /[0-9۰-۹٠-٩]{1,2}:[0-9۰-۹٠-٩]{2}(?::[0-9۰-۹٠-٩]{2})?/g,
+      "",
+    );
+    if (view.busy || last !== stableText || state.pending.size) {
+      last = stableText;
+      since = performance.now();
+    } else if (
+      performance.now() - Math.max(since, state.changed) >=
+      (bank ? 550 : 400)
+    ) {
+      if (bank && !(await bank.isChecked({ timeout: 800 })))
+        throw Error("verify");
+      if (!state.pending.size && active() && at(p, checkout)) {
+        ensureStore(state);
+        return;
+      }
+    }
+    await p.waitForTimeout(70);
+  } while (performance.now() < until);
+  throw Error("storeBusy");
+}
 export async function adjust(p: Page, choice: Choice, qty: number) {
+  storeTraffic(p);
   let previous = 0;
   const until = Date.now() + 6500;
   while (Date.now() < until && at(p, checkout)) {
@@ -222,6 +307,8 @@ export async function add(
   watch?: { end: number; requested: Choice; selected: (title: string) => void },
 ) {
   if (!at(p, listing)) throw Error("listing");
+  const traffic = storeTraffic(p);
+  traffic.failure = undefined;
   let limited = false;
   const check = (r: import("playwright-core").Response) => {
     if (r.status() === 429 && r.url().startsWith(origin + "/")) limited = true;
@@ -237,11 +324,13 @@ export async function add(
         limited
       )
         throw Error("blocked");
+      ensureStore(traffic);
       await button.click({ timeout: 1800 });
       const until = Date.now() + waitMs;
       let rejected = false,
         retryLater = false;
       while (at(p, listing) && Date.now() < until && !limited) {
+        ensureStore(traffic);
         const status = await p.evaluate(outcome, false).catch(() => "outside");
         if (status === "failed" || status === "retry") {
           retryLater = status === "retry";
@@ -251,6 +340,7 @@ export async function add(
         if (status === "blocked") throw Error("blocked");
         await p.waitForTimeout(100);
       }
+      ensureStore(traffic);
       if (!rejected) break;
       if (!watch && attempt === 2)
         throw Error(retryLater ? "retryLater" : "rejected");
@@ -281,12 +371,14 @@ export async function add(
       }
       button = result.button;
     }
+    ensureStore(traffic);
     if (!at(p, checkout)) throw Error("checkout");
     await p.getByText("سبد خرید", { exact: true }).waitFor({ timeout: 4000 });
     return await adjust(p, choice, qty);
   } finally {
     p.off("response", check);
     if (limited) throw Error("http429");
+    ensureStore(traffic);
   }
 }
 export function tone(msg: string) {
@@ -338,14 +430,99 @@ function checkLimit(text: string) {
   )
     throw Error("paymentLimit");
 }
+async function readGateway(
+  tab: Page,
+  active: () => boolean,
+  failedDocuments: Set<string>,
+) {
+  const url = tab.url();
+  if (!gatewayUrl(url)) return;
+  await tab.waitForLoadState("domcontentloaded", { timeout: 6000 });
+  await tab.waitForTimeout(400);
+  if (!active() || tab.isClosed() || tab.url() !== url) return;
+  if (failedDocuments.has(url.split("#")[0])) throw Error("gateway");
+  const bankText = await tab.locator("body").innerText({ timeout: 2000 });
+  checkLimit(bankText);
+  if (
+    /تراکنش نامعتبر|درگاه در دسترس نیست|خطا در انتقال|سرویس در دسترس نیست|invalid transaction|bad gateway|service unavailable/i.test(
+      bankText,
+    )
+  )
+    throw Error("gateway");
+  if (tab.url() !== url) return;
+  return {
+    tab,
+    link:
+      url.length < 3500 &&
+      !/(?:session|cookie|password|authorization|access_token|callback|receipt|result)/i.test(
+        url,
+      )
+        ? url
+        : "",
+  };
+}
+// Only observe a transfer initiated by the user from this verified checkout.
+// No purchase, navigation, reload or gateway selection in this path.
+export async function observeManualGateway(
+  p: Page,
+  choice: Choice,
+  qty: number,
+  identity: string,
+  active: () => boolean,
+) {
+  if (!identity || !at(p, checkout) || !active()) throw Error("verify");
+  const live = await p.evaluate(cartStep, { ...choice, qty: 0, previous: 0 });
+  const text = normalize(await p.locator("body").innerText({ timeout: 1500 }));
+  if (
+    live !== "done" + qty ||
+    text.match(/کدملی[:：]?(\d{10})/)?.[1] !== identity
+  )
+    throw Error("verify");
+  const context = p.context(),
+    existing = new Set(context.pages()),
+    failed = new Set<string>();
+  const track = (r: import("playwright-core").Response) => {
+    if (
+      r.request().isNavigationRequest() &&
+      gatewayUrl(r.url()) &&
+      r.status() >= 400
+    )
+      failed.add(r.url().split("#")[0]);
+  };
+  context.on("response", track);
+  try {
+    await p.bringToFront();
+    const deadline = performance.now() + 90000;
+    while (active() && !p.isClosed() && performance.now() < deadline) {
+      if (
+        !at(p, checkout) &&
+        !gatewayUrl(p.url()) &&
+        !p.url().startsWith(checkout + "/")
+      )
+        throw Error("verify");
+      for (const tab of context.pages()) {
+        if (tab !== p && (existing.has(tab) || (await tab.opener()) !== p))
+          continue;
+        const result = await readGateway(tab, active, failed);
+        if (result) return result;
+      }
+      await p.waitForTimeout(200);
+    }
+    throw Error("manualTimeout");
+  } finally {
+    context.off("response", track);
+  }
+}
 export async function goToGateway(
   p: Page,
   choice: Choice,
   qty: number,
   active: () => boolean,
+  report: (s: string) => void = () => {},
+  identity?: string,
 ) {
   if (!active() || !at(p, checkout) || !qty) throw Error("checkout");
-  checkLimit(await p.locator("body").innerText({ timeout: 2000 }));
+  await settleCheckout(p, active);
   const group = p.getByRole("radiogroup", { name: /انتخاب درگاه پرداخت/ });
   const choices = [
     /^(?:بانک\s*)?اقتصاد\s*نوین$/,
@@ -357,8 +534,21 @@ export async function goToGateway(
     const bank = group.getByRole("radio", { name });
     if ((await bank.count()) !== 1 || (await bank.isDisabled())) continue;
     try {
-      return await attemptGateway(p, choice, qty, active, name);
+      const label = ["اقتصاد نوین", "صادرات", "رفاه کارگران"][
+        choices.indexOf(name)
+      ];
+      report("بررسی درگاه • " + label);
+      return await attemptGateway(
+        p,
+        choice,
+        qty,
+        active,
+        name,
+        () => report("کلیک تأیید و پرداخت • " + label),
+        identity,
+      );
     } catch (e) {
+      ensureStore(storeTraffic(p));
       if (
         !["bankUnavailable", "gatewayRejected"].includes((e as Error).message)
       )
@@ -373,6 +563,8 @@ async function attemptGateway(
   qty: number,
   active: () => boolean,
   name: RegExp,
+  submitted: () => void,
+  identity?: string,
 ) {
   const group = p.getByRole("radiogroup", { name: /انتخاب درگاه پرداخت/ });
   const bank = group.getByRole("radio", { name });
@@ -390,6 +582,7 @@ async function attemptGateway(
   } catch {
     throw Error("bankUnavailable");
   }
+  await settleCheckout(p, active, bank);
   const next = p.getByRole("button", {
     name: /^تای[یي]د و پرداخت$|^تأیید و پرداخت$/,
   });
@@ -454,37 +647,42 @@ async function attemptGateway(
     });
     checkLimit(before.join(" "));
     if (!active() || !at(p, checkout)) throw Error("checkout");
+    const state = storeTraffic(p);
+    const body = await p.locator("body").innerText({ timeout: 1200 });
+    checkLimit(body);
+    if (
+      identity &&
+      normalize(body).match(/کدملی[:：]?(\d{10})/)?.[1] !== identity
+    )
+      throw Error("verify");
+    if (
+      (await p.evaluate(cartStep, { ...choice, qty: 0, previous: 0 })) !==
+        "done" + qty ||
+      !(await bank.isChecked({ timeout: 800 }))
+    )
+      throw Error("verify");
+    ensureStore(state);
+    if (
+      state.pending.size ||
+      !active() ||
+      !at(p, checkout) ||
+      !(await next.isEnabled({ timeout: 1000 }))
+    )
+      throw Error("storeBusy");
+    checkLimit(await p.locator("body").innerText({ timeout: 800 }));
+    ensureStore(state);
+    if (!active() || !at(p, checkout) || state.pending.size)
+      throw Error("storeBusy");
     await next.click({ timeout: 2400, noWaitAfter: true });
-    const until = Date.now() + 15000;
-    while (Date.now() < until) {
+    submitted();
+    const until = performance.now() + 15000;
+    while (performance.now() < until && active()) {
+      ensureStore(state);
       for (const tab of context.pages()) {
         if (tab !== p && (existing.has(tab) || (await tab.opener()) !== p))
           continue;
-        const url = tab.url();
-        if (!gatewayUrl(url)) continue;
-        await tab.waitForLoadState("domcontentloaded", { timeout: 6000 });
-        await tab.waitForTimeout(400);
-        if (!active() || tab.isClosed() || tab.url() !== url) continue;
-        if (failedDocuments.has(url.split("#")[0])) throw Error("gateway");
-        const bankText = await tab.locator("body").innerText({ timeout: 2000 });
-        checkLimit(bankText);
-        if (
-          /تراکنش نامعتبر|درگاه در دسترس نیست|خطا در انتقال|سرویس در دسترس نیست|invalid transaction|bad gateway|service unavailable/i.test(
-            bankText,
-          )
-        )
-          throw Error("gateway");
-        if (tab.url() !== url) continue;
-        return {
-          tab,
-          link:
-            url.length < 3500 &&
-            !/(?:session|cookie|password|authorization|access_token|callback|receipt|result)/i.test(
-              url,
-            )
-              ? url
-              : "",
-        };
+        const confirmed = await readGateway(tab, active, failedDocuments);
+        if (confirmed) return confirmed;
       }
       if (
         at(p, checkout) &&
@@ -499,6 +697,12 @@ async function attemptGateway(
             .innerText({ timeout: 450 })
             .catch(() => ""),
         );
+        if (
+          messages.some((t) =>
+            /مشکلی در پردازش درخواست|خطا در پردازش سبد/.test(t),
+          )
+        )
+          throw Error("storeInterrupted");
         const repeated =
           messages.length === 1 &&
           before.length === 1 &&
@@ -522,7 +726,9 @@ async function attemptGateway(
           )
         ) {
           await p.waitForTimeout(500);
+          ensureStore(state);
           if (
+            !state.pending.size &&
             at(p, checkout) &&
             context.pages().every((t) => existing.has(t)) &&
             navigations.size === 0
@@ -534,7 +740,7 @@ async function attemptGateway(
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
-    throw Error("gateway");
+    throw Error("gatewayTimeout");
   } finally {
     context.off("response", responseStatus);
     context.off("request", track);

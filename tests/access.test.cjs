@@ -101,3 +101,100 @@ test(
     }
   },
 );
+
+test("daily password before submit activation, resend ignored, profile purchase once", async () => {
+  const b = await chromium.launch({ channel: "chrome" });
+  try {
+    for (const route of ["verification/?stage=2", "login"]) {
+      const p = await b.newPage();
+      const user = "0123456789",
+        code = "Ab12cD03";
+      let posts = [],
+        clicks = 0;
+      await p.route("**/*", (r) => {
+        const req = r.request(),
+          path = new URL(req.url()).pathname;
+        const html = (body) =>
+          r.fulfill({ contentType: "text/html; charset=utf-8", body });
+        if (path === "/esale/profile") {
+          posts.push(req.postData());
+          return html(
+            "<button onclick=\"location.href='/esale/products'\">خرید</button>",
+          );
+        }
+        if (path === "/esale/products") {
+          clicks++;
+          return html("کد ملی " + user + "<article>KB12</article>");
+        }
+        return html(`<form method=post action="/esale/profile"><h1>تایید رمز عبور</h1>
+ رمز ورود را برای شماره وارد کنید
+ <input name=pass type=password placeholder="********" maxlength=8 required
+ oninput="setTimeout(()=>document.getElementById('ok').disabled=false,60)">
+ <button formaction="/resend">ارسال مجدد (00:10)</button>
+ <button disabled id=ok>ثبت</button></form>`);
+      });
+      await p.goto(origin + "/esale/" + route);
+      const start = Date.now(),
+        logs = [];
+      assert.ok(
+        await preparePage(
+          p,
+          user,
+          () => code,
+          () => Date.now() - start < 3000,
+          (m) => logs.push(m),
+        ),
+      );
+      console.log(route, Date.now() - start, "ms to products");
+      assert.deepEqual(posts, ["pass=" + code]);
+      assert.equal(clicks, 1);
+      assert.ok(!logs.join("").includes(code));
+      await p.close();
+    }
+  } finally {
+    await b.close();
+  }
+});
+test("no daily password, captcha, external submit and typed value stay manual", async () => {
+  const b = await chromium.launch({ channel: "chrome" });
+  try {
+    const p = await b.newPage();
+    await p.route("**/*", (r) =>
+      r.fulfill({
+        contentType: "text/html; charset=utf-8",
+        body: "<body></body>",
+      }),
+    );
+    await p.goto(origin + "/esale/verification");
+    for (const [attrs, extra, pass, expected] of [
+      ["", "", "", "needCode"],
+      ["", "کپچا", "ABC", "manual"],
+      ['formaction="https://example.org/"', "", "ABC", "manual"],
+      ["", "typed", "ABC", "manual"],
+    ]) {
+      await p.setContent(
+        "<form method=post>تایید رمز عبور" +
+          extra +
+          '<input type=password value="' +
+          (extra === "typed" ? "manual" : "") +
+          '"><button ' +
+          attrs +
+          ">ثبت</button></form>",
+      );
+      assert.equal(
+        await p.evaluate(require("../src/login.js"), {
+          user: "0000000000",
+          pass,
+          done: [],
+        }),
+        expected,
+      );
+      assert.equal(
+        await p.locator("input").inputValue(),
+        extra === "typed" ? "manual" : "",
+      );
+    }
+  } finally {
+    await b.close();
+  }
+});

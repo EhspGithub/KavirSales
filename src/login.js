@@ -3,10 +3,10 @@ module.exports = function loginStep({ user, pass, done }) {
   if (location.origin !== "https://kavirtire.ir" || !path.startsWith("/esale"))
     return "outside";
   if (!document.body || document.readyState === "loading") return "wait";
+  const shown = (e) =>
+    e.getClientRects().length && getComputedStyle(e).visibility === "visible";
   const visible = (e) =>
-    e.getClientRects().length &&
-    getComputedStyle(e).visibility === "visible" &&
-    !e.matches(":disabled,[aria-disabled=true]");
+    shown(e) && !e.matches(":disabled,[aria-disabled=true]");
   const all = (s) => Array.from(document.querySelectorAll(s)).filter(visible);
   const clean = (s) =>
     s
@@ -50,8 +50,13 @@ module.exports = function loginStep({ user, pass, done }) {
   const fields = all(
     "input:not([type=hidden]):not([type=submit]):not([type=checkbox]):not([type=radio]):not([type=button])",
   );
-  const verify = path.endsWith("verification");
+  const verify =
+    path.endsWith("verification") ||
+    (/ت[اأ]ییدرمزعبور/.test(body) &&
+      /رمزورود/.test(body) &&
+      !body.includes("کدملی"));
   const stage = verify ? "password" : "user";
+  if (verify && !pass && !done.includes(stage)) return "needCode";
   if (done.includes(stage)) return "wait";
   if (!fields.length) return "wait";
   if (fields.length !== 1) return "manual";
@@ -73,20 +78,42 @@ module.exports = function loginStep({ user, pass, done }) {
     form.method.toLowerCase() !== "post"
   )
     return "manual";
-  const buttons = Array.from(
-    form.querySelectorAll("button,input[type=submit]"),
-  ).filter((b) => b.type === "submit" && visible(b));
+  const buttons = Array.from(form.elements).filter(
+    (b) =>
+      b.type === "submit" &&
+      shown(b) &&
+      !clean(b.innerText || b.value || "").includes("ارسالمجدد"),
+  );
   if (!buttons.length) return "wait";
   if (buttons.length !== 1) return "manual";
+  const submit = buttons[0];
+  if (
+    submit.hasAttribute("formtarget") ||
+    (submit.hasAttribute("formaction") &&
+      new URL(submit.formAction).origin !== location.origin) ||
+    (submit.hasAttribute("formmethod") && submit.formMethod !== "post")
+  )
+    return "manual";
   const value = verify ? pass : user;
   if (el.value && el.value !== value) return "manual";
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(
-    el,
-    value,
-  );
-  el.dispatchEvent(new Event("input", { bubbles: true }));
-  el.dispatchEvent(new Event("change", { bubbles: true }));
+  if (!el.value && !el.readOnly) {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    ).set.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  if (
+    !el.isConnected ||
+    !submit.isConnected ||
+    !visible(submit) ||
+    el.readOnly ||
+    submit.form !== form ||
+    el.form !== form
+  )
+    return "wait";
   if (el.value !== value || !form.checkValidity()) return "manual";
-  if (el.isConnected && buttons[0].isConnected) buttons[0].click();
+  submit.click();
   return stage;
 };

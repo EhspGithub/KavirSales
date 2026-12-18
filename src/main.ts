@@ -22,6 +22,7 @@ import {
   origin,
   checkout,
   goToGateway,
+  observeManualGateway,
   gatewayUrl,
   paymentLimitMessage,
   listing,
@@ -52,6 +53,7 @@ type Job = Account & {
   preview?: boolean;
   autoGateway?: boolean;
   gatewayError?: string;
+  manualGateway?: boolean;
   delivery?: string;
   next: number;
   gate?: "closed" | "unknown";
@@ -107,6 +109,37 @@ function saveSession(j: Job, state: unknown) {
     safeStorage.encryptString(JSON.stringify(state)),
     j.id,
   );
+}
+// Keep only the store cookies from checkout, never bank origins, payment URLs or bank storage.
+async function checkpointShop(j: Job, p: Page) {
+  try {
+    if (j.page !== p || p.isClosed() || !at(p, checkout)) return;
+    const user = userFor(j);
+    const body = normalize(
+      await p.locator("body").innerText({ timeout: 1000 }),
+    );
+    if (!user || body.match(/کدملی[:：]?(\d{10})/)?.[1] !== user) return;
+    const cookies = (await p.context().cookies()).filter(
+      (c) => c.domain.replace(/^\./, "") === "kavirtire.ir",
+    );
+    if (j.page !== p || !at(p, checkout)) return;
+    const row = db.prepare("SELECT session FROM accounts WHERE id=?").get(j.id);
+    const old = row?.session
+      ? JSON.parse(
+          safeStorage.decryptString(Buffer.from(row.session as Uint8Array)),
+        )
+      : {};
+    const origins = (old.origins || []).filter(
+      (o: { origin: string }) => o.origin === origin,
+    );
+    saveSession(j, { cookies, origins });
+  } catch {
+    log(j, "به‌روزرسانی نشست فروشگاه انجام نشد");
+  }
+}
+function holdGateway(j: Job, note: string) {
+  db.prepare("UPDATE accounts SET gatewayNote=? WHERE id=?").run(note, j.id);
+  j.manualGateway = true;
 }
 async function open(j: Job) {
   if (j.page && !j.page.isClosed()) return j.page.bringToFront();
@@ -268,8 +301,12 @@ function currentPayment(id: string) {
   return entry;
 }
 function persistLock(j: Job, value: string) {
-  db.prepare("UPDATE accounts SET result=? WHERE id=?").run(value, j.id);
+  db.prepare("UPDATE accounts SET result=?, gatewayNote='' WHERE id=?").run(
+    value,
+    j.id,
+  );
   payments.delete(j.id);
+  j.manualGateway = false;
   j.gatewayError = undefined;
   j.delivery = undefined;
   j.lock = value;
@@ -425,7 +462,11 @@ async function command(action: string, x: any) {
       j.busy = false;
     }
   }
-  if (j && !j.completed && action === "payment") {
+  if (
+    j &&
+    !j.completed &&
+    (action === "payment" || action === "observeGateway")
+  ) {
     const existing = currentPayment(j.id);
     if (existing) {
       await existing.tab.bringToFront();
@@ -435,6 +476,12 @@ async function command(action: string, x: any) {
       }
       return {};
     }
+    const manual = action === "observeGateway";
+    if (!manual && j.manualGateway)
+      return {
+        error:
+          "تلاش خودکار متوقف شده است. وضعیت سبد را در مرورگر همان حساب بررسی کنید.",
+      };
     const parts = j.lock.match(
       /^در سبد • ([۰-۹0-9]+) حلقه • (.+) • پرداخت دستی$/,
     );
@@ -443,8 +490,9 @@ async function command(action: string, x: any) {
     if (!qty || (j.qty && j.qty !== qty)) throw Error("verify");
     j.busy = true;
     try {
-      j.gatewayError = undefined;
+      if (!manual) j.gatewayError = undefined;
       j.delivery = undefined;
+      if (!j.page && manual) throw Error("verify");
       if (!j.page) await open(j);
       const p = j.page;
       if (!p || !at(p, checkout)) throw Error("verify");
@@ -456,12 +504,39 @@ async function command(action: string, x: any) {
         body.match(/کدملی[:：]?(\d{10})/)?.[1] !== userFor(j)
       )
         throw Error("verify");
-      const { tab, link } = await goToGateway(
-        p,
-        { model: parts[2], size: j.size },
-        qty,
-        () => j.page === p && !j.completed,
+      const choice = { model: parts[2], size: j.size },
+        active = () => j.page === p && !j.completed;
+      const identity = userFor(j);
+      const started = performance.now();
+      await checkpointShop(j, p);
+      log(
+        j,
+        manual
+          ? "منتظر انتقال دستی در همان مرورگر • ۹۰ ثانیه"
+          : "بررسی پایداری سبد پیش از انتخاب درگاه",
       );
+      const { tab, link } = manual
+        ? await observeManualGateway(p, choice, qty, identity, active)
+        : await goToGateway(
+            p,
+            choice,
+            qty,
+            active,
+            (msg) => {
+              if (msg.startsWith("کلیک"))
+                holdGateway(
+                  j,
+                  "نتیجه پرداخت قبلی نامشخص است. مرورگر را بررسی کنید.",
+                );
+              log(
+                j,
+                msg + " • " + Math.round(performance.now() - started) + " ms",
+              );
+            },
+            identity,
+          );
+      j.gatewayError = undefined;
+      holdGateway(j, "opened");
       const entry = {
         tab,
         qty,
@@ -494,17 +569,40 @@ async function command(action: string, x: any) {
       return { link };
     } catch (e) {
       const reason = (e as Error).message;
-      j.gatewayError =
-        reason === "paymentLimit"
-          ? paymentLimitMessage
-          : reason === "verify"
-            ? "هویت یا تعداد سبد تأیید نشد."
-            : reason === "bank"
-              ? "هیچ درگاه قابل استفاده‌ای پیدا نشد."
-              : "انتقال به درگاه تأیید نشد • مرورگر را بررسی کنید";
+      if (manual) {
+        log(j, "انتقال دستی تأیید نشد");
+        return {
+          error:
+            reason === "verify"
+              ? "سبد همین حساب را باز کنید و سپس دریافت دستی را بزنید."
+              : "انتقال دستی به درگاه تأیید نشد.",
+        };
+      }
+      const status = /^storeHTTP(\d{3})$/.exec(reason)?.[1];
+      j.manualGateway =
+        !!j.manualGateway || (reason !== "verify" && reason !== "storeBusy");
+      j.gatewayError = status
+        ? "خطای " + status + " فروشگاه در مرحله پرداخت • درخواست تکرار نشد"
+        : reason === "storeBusy"
+          ? "سبد هنوز در حال تغییر است. تأیید پرداخت ارسال نشد."
+          : reason === "storeInterrupted"
+            ? "پردازش درخواست فروشگاه تأیید نشد • وضعیت پرداخت را بررسی کنید"
+            : reason === "gatewayTimeout"
+              ? "پس از ۱۵ ثانیه انتقال به بانک تأیید نشد • پرداخت تکرار نشد"
+              : reason === "http429"
+                ? "محدودیت درخواست فروشگاه • پرداخت متوقف شد"
+                : reason === "paymentLimit"
+                  ? paymentLimitMessage
+                  : reason === "verify"
+                    ? "هویت یا تعداد سبد تأیید نشد."
+                    : reason === "bank"
+                      ? "هیچ درگاه قابل استفاده‌ای پیدا نشد."
+                      : "انتقال به درگاه تأیید نشد • مرورگر را بررسی کنید";
+      if (j.manualGateway) holdGateway(j, j.gatewayError);
       log(j, j.gatewayError);
       return { error: j.gatewayError };
     } finally {
+      if (j.page) await checkpointShop(j, j.page);
       j.busy = false;
     }
   }
@@ -585,7 +683,7 @@ async function command(action: string, x: any) {
     const item = j ? Object.assign(j, a, { stock: "—", last: "" }) : init(a);
     item.configured = true;
     jobs.set(a.id, item);
-    log(item, "سفارش ذخیره شد");
+    log(item, hasCode(a.id) ? "سفارش ذخیره شد • رمز روزانه آماده است" : "سفارش ذخیره شد • بدون رمز روزانه");
     return;
   }
   if (!j) throw Error("missing");
@@ -642,6 +740,10 @@ async function prepare(j: Job) {
       await p.goto(loginUrl, { waitUntil: "commit" });
     }
     const user = userFor(j);
+    log(
+      j,
+      at(p, listing) ? "بررسی هویت در فهرست باز" : "بررسی هویت از مسیر ورود",
+    );
     let cachedCode: string | undefined;
     if (
       !(await preparePage(
@@ -839,6 +941,14 @@ async function monitor(j: Job) {
     if (j.run !== run && !j.lock) return;
     j.armed = "";
     const failure = (e as Error).message;
+    const status = /^storeHTTP(\d{3})$/.exec(failure)?.[1];
+    if (j.lock && (status || failure === "storeInterrupted"))
+      persistLock(
+        j,
+        "نتیجه نامشخص • " +
+          (status ? "خطای " + status + " فروشگاه" : "قطع ارتباط") +
+          " • پیش از هر اقدامی سبد را بررسی کنید",
+      );
     if (j.lock && ["اتمام موجودی", "ناموجود"].includes(failure))
       persistLock(j, "افزودن ناموفق • " + failure + " • بررسی دستی");
     log(j, j.lock || "بررسی ناموفق، صفحه و ورود را کنترل کنید");
@@ -887,6 +997,24 @@ else
     )
       db.exec("ALTER TABLE accounts ADD COLUMN login BLOB");
     const columns = db.prepare("PRAGMA table_info(accounts)").all();
+    if (!columns.some((c) => c.name === "gatewayNote")) {
+      // Upgrade only a still-locked cart. Do not copy errors from a prior order.
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.exec("ALTER TABLE accounts ADD COLUMN gatewayNote TEXT DEFAULT ''");
+        db.prepare(
+          `UPDATE accounts AS a SET gatewayNote=?
+          WHERE a.result LIKE 'در سبد • %' AND EXISTS (
+            SELECT 1 FROM events e WHERE e.id=a.id AND e.msg=?
+            AND e.rowid > (SELECT max(c.rowid) FROM events c WHERE c.id=a.id AND c.msg=a.result)
+          )`,
+        ).run(paymentLimitMessage, paymentLimitMessage);
+        db.exec("COMMIT");
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    }
     if (!columns.some((c) => c.name === "daily"))
       db.exec("ALTER TABLE accounts ADD COLUMN daily BLOB");
     if (!columns.some((c) => c.name === "expires"))
@@ -902,6 +1030,11 @@ else
       jobs.set(String(row.id), {
         ...init(JSON.parse(String(row.data)), String(row.result)),
         configured: !!row.login,
+        manualGateway: !!row.gatewayNote,
+        gatewayError:
+          row.gatewayNote && row.gatewayNote !== "opened"
+            ? String(row.gatewayNote)
+            : undefined,
       });
     const embedded = process.argv.includes("--tauri-engine");
     win = new BrowserWindow({
@@ -933,7 +1066,7 @@ else
           listing: "ابتدا وارد حساب شوید و صفحه خرید را باز کنید.",
           locked: "ابتدا نتیجه سبد را بررسی کنید.",
           verify: "هویت، تعداد یا سبد تأیید نشد. صفحه همین حساب را بررسی کنید.",
-          bank: "انتخاب اقتصاد نوین تأیید نشد.",
+          bank: "انتخاب درگاه تأیید نشد.",
           gateway: "انتقال تأیید نشد. همان مرورگر را بررسی کنید.",
           busy: "ابتدا پایش را متوقف کنید.",
         };

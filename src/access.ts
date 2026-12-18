@@ -15,6 +15,7 @@ export async function preparePage(
 ) {
   const started = Date.now();
   const done: string[] = [];
+  let samePageCode = false;
   let last = "",
     since = Date.now(),
     prompted = false;
@@ -23,7 +24,11 @@ export async function preparePage(
     if (!p.url().startsWith(origin + "/esale")) throw Error("outside");
 
     if (!active()) return false;
-    const pass = verify && !done.includes("password") ? takeCode() : "";
+    const pass =
+      (verify || (samePageCode && at(p, loginUrl))) &&
+      !done.includes("password")
+        ? takeCode()
+        : "";
     // Subscribe before clicking so even a fast redirect wakes the next step.
     let wake!: () => void;
     const loaded = new Promise<void>((resolve) => {
@@ -36,6 +41,10 @@ export async function preparePage(
     p.off("domcontentloaded", wake);
 
     if (!active()) return false;
+    if (result === "needCode" && !verify && !samePageCode && at(p, loginUrl)) {
+      samePageCode = true;
+      continue;
+    }
     if (result === "ready" && at(p, listing)) return true;
     if (["wrong", "basket", "outside", "identity"].includes(result))
       throw Error(result);
@@ -60,10 +69,18 @@ export async function preparePage(
       );
     } else if (
       !prompted &&
-      (result === "manual" || Date.now() - since > 8000)
+      (result === "needCode" ||
+        result === "manual" ||
+        Date.now() - since > 8000)
     ) {
       prompted = true;
-      notice("ورود را در مرورگر همین حساب تکمیل کنید");
+      notice(
+        result === "needCode"
+          ? "رمز روزانه ذخیره نشده یا منقضی شده است • رمز را در مرورگر وارد کنید"
+          : verify
+            ? "فرم تأیید رمز نیاز به بررسی دستی دارد"
+            : "ورود را در مرورگر همین حساب تکمیل کنید",
+      );
       await p.bringToFront().catch(() => {});
     }
     p.once("domcontentloaded", wake);

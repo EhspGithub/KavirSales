@@ -13,8 +13,9 @@ function monitorFixture() {
       contents:
         source +
         `
- db={prepare:()=>({run(){},get(id){return {login:Buffer.from("000000000"+id)}}}),exec(){}} as any;
- module.exports={monitor,active,init,jobs,command,tg,currentPayment};
+ const saves=[];
+ db={prepare:(query)=>({run(...args){if(query.startsWith("UPDATE accounts SET session="))saves.push(JSON.parse(args[0].toString()))},get(id){return {login:Buffer.from("000000000"+id)}}}),exec(){}} as any;
+ module.exports={monitor,active,init,jobs,command,tg,currentPayment,saves};
  `,
       loader: "ts",
       resolveDir: require("node:path").resolve("src"),
@@ -33,6 +34,7 @@ function monitorFixture() {
   const mod = { exports: {} };
   const electron = {
     safeStorage: {
+      isEncryptionAvailable: () => true,
       encryptString: (s) => Buffer.from(s),
       decryptString: (b) => b.toString(),
     },
@@ -207,4 +209,70 @@ test("two accounts reach the correct gateway once, isolate Telegram payloads and
   assert.deepEqual(await m.command("paymentLink", { id: "1" }), {});
   m.at(now + 600001);
   assert.deepEqual(await m.command("paymentLink", { id: "2" }), {});
+});
+
+test("limit holds the verified basket and manual observation never clicks or submits twice", async (t) => {
+  const b = await chromium.launch({ channel: "chrome" });
+  t.after(() => b.close());
+  const m = monitorFixture();
+  m.at(Date.now());
+  const p = await b.newPage();
+  const ref = "https://pec.shaparak.ir/checkout?ref=123456789012345";
+  const j = {
+    ...m.init(
+      {
+        id: "1",
+        name: "Test",
+        size: "205/50R16",
+        model: "Advance KB44",
+        qty: 2,
+      },
+      "در سبد • ۲ حلقه • Advance KB44 • پرداخت دستی",
+    ),
+    page: p,
+  };
+  m.jobs.set(j.id, j);
+  let sent = 0,
+    visits = 0;
+  m.tg.send = async (link) => {
+    assert.equal(link, ref);
+    sent++;
+    return true;
+  };
+  await p.route("**/*", (route) => {
+    const url = route.request().url();
+    if (url === checkout)
+      return route.fulfill({
+        contentType: "text/html; charset=utf-8",
+        body: `<div>کد ملی: 0000000001</div><div>سبد خرید</div><h3>Advance KB44</h3>205/50R16<div role="group" aria-label="تعداد تایر"><span role="status">۲</span></div><div role="radiogroup" aria-label="انتخاب درگاه پرداخت"><label><input type=radio checked>اقتصاد نوین</label></div><div id=err></div><button id=pay onclick="window.paid=(window.paid||0)+1;document.querySelector('#err').innerText='تعداد دفعات برای پرداخت از حد مجاز بیشتر می باشد.'">تایید و پرداخت</button>`,
+      });
+    if (url === ref) {
+      visits++;
+      return route.fulfill({ contentType: "text/html", body: "<input>" });
+    }
+    return route.abort();
+  });
+  await p.goto(checkout);
+  await p.context().addCookies([
+    { url: checkout, name: "mockShop", value: "test" },
+    { url: ref, name: "mockBank", value: "excluded" },
+  ]);
+  assert.match((await m.command("payment", { id: "1" })).error, /حد مجاز/);
+  assert.deepEqual(
+    m.saves.at(-1).cookies.map((c) => c.name),
+    ["mockShop"],
+  );
+  assert.equal(j.manualGateway, true);
+  assert.match(j.lock, /در سبد/);
+  assert.ok((await m.command("payment", { id: "1" })).error);
+  assert.equal(sent, 0);
+  const observer = m.command("observeGateway", { id: "1" });
+  await p.waitForTimeout(500);
+  assert.equal(await p.evaluate(() => window.paid), 1);
+  assert.equal(visits, 0);
+  await p.goto(ref);
+  assert.equal((await observer).link, ref);
+  assert.equal(visits, 1);
+  assert.equal(sent, 1);
+  assert.equal((await m.command("paymentLink", { id: "1" })).link, ref);
 });
