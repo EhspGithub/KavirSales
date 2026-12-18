@@ -2,7 +2,7 @@ module.exports = function loginStep({ user, pass, done }) {
   const path = location.pathname.replace(/\/$/, "");
   if (location.origin !== "https://kavirtire.ir" || !path.startsWith("/esale"))
     return "outside";
-  if (document.readyState === "loading") return "wait";
+  if (!document.body || document.readyState === "loading") return "wait";
   const visible = (e) =>
     e.getClientRects().length &&
     getComputedStyle(e).visibility === "visible" &&
@@ -53,6 +53,7 @@ module.exports = function loginStep({ user, pass, done }) {
   const verify = path.endsWith("verification");
   const stage = verify ? "password" : "user";
   if (done.includes(stage)) return "wait";
+  if (!fields.length) return "wait";
   if (fields.length !== 1) return "manual";
   const el = fields[0];
   if (!verify && !body.includes("کدملی")) return "manual";
@@ -75,6 +76,7 @@ module.exports = function loginStep({ user, pass, done }) {
   const buttons = Array.from(
     form.querySelectorAll("button,input[type=submit]"),
   ).filter((b) => b.type === "submit" && visible(b));
+  if (!buttons.length) return "wait";
   if (buttons.length !== 1) return "manual";
   const value = verify ? pass : user;
   if (el.value && el.value !== value) return "manual";

@@ -1,4 +1,5 @@
-import { preparePage } from "./access";
+import { telegram } from "./telegram";
+import { preparePage, entryUrl, loginUrl } from "./access";
 import { serve } from "./web";
 import { shell, dialog } from "electron";
 import {
@@ -19,6 +20,9 @@ import {
 } from "playwright-core";
 import {
   origin,
+  checkout,
+  goToGateway,
+  gatewayUrl,
   listing,
   at,
   inspect,
@@ -45,6 +49,8 @@ type Job = Account & {
   ready: boolean;
   configured: boolean;
   preview?: boolean;
+  autoGateway?: boolean;
+  delivery?: string;
   next: number;
   gate?: "closed" | "unknown";
 
@@ -55,7 +61,26 @@ let db: DatabaseSync,
   browser: Promise<Browser> | undefined,
   block: number | undefined;
 const jobs = new Map<string, Job>();
-const codes = new Map<string, string>();
+// Only decrypt on explicit reveal or at the verification step.
+const expiry = new Map<string, number>();
+function hasCode(id: string) {
+  const until = expiry.get(id);
+  if (!until) return false;
+  if (until > Date.now()) return true;
+  clearCode(id);
+  return false;
+}
+function clearCode(id: string) {
+  db.prepare("UPDATE accounts SET daily=NULL, expires=0 WHERE id=?").run(id);
+  expiry.delete(id);
+}
+function dailyCode(id: string) {
+  if (!hasCode(id)) return "";
+  const blob = db
+    .prepare("SELECT daily FROM accounts WHERE id=?")
+    .get(id)?.daily;
+  return blob ? safeStorage.decryptString(Buffer.from(blob as Uint8Array)) : "";
+}
 function userFor(j: Job) {
   const row = db.prepare("SELECT login FROM accounts WHERE id=?").get(j.id);
   return row?.login
@@ -145,11 +170,23 @@ async function open(j: Job) {
         log(j, "پایش متوقف شد، صفحه انتخاب محصول را باز کنید");
       }
     });
-    await p.goto(storageState ? listing : origin + "/esale/login", {
-      waitUntil: "domcontentloaded",
-      timeout: 30000,
-    });
-    log(j, at(p, listing) ? "فهرست باز شد" : "وارد شوید و گزینه خرید را بزنید");
+    await p.goto(
+      storageState && j.lock.startsWith("در سبد •")
+        ? checkout
+        : entryUrl(!!storageState, hasCode(j.id)),
+      {
+        waitUntil: j.armed ? "commit" : "domcontentloaded",
+        timeout: 30000,
+      },
+    );
+    log(
+      j,
+      at(p, listing)
+        ? "فهرست باز شد"
+        : j.armed
+          ? "در حال تکمیل ورود"
+          : "وارد شوید و گزینه خرید را بزنید",
+    );
   } catch {
     if (!j.page) await context?.close().catch(() => {});
     log(j, "اتصال برقرار نشد، Chrome و اینترنت را بررسی کنید");
@@ -165,14 +202,19 @@ function checkInput(x: any): Account {
     !name ||
     name.length > 40 ||
     model.length > 70 ||
-    !/^\d{3}\/\d{2}R\d{2}$/.test(size) ||
+    !/^(?:\d{3}\/\d{2}R\d{2}[ZR]?|\d{3}R\d{2}C)$/.test(size) ||
     ![0, 1, 2, 3, 4].includes(x.qty)
   )
     throw Error("input");
 
+  const make = String(x.make || "").trim(),
+    car = String(x.car || "").trim();
+  if (make.length > 80 || car.length > 80) throw Error("input");
   const group = String(x.group || "").trim();
   if (group.length > 50) throw Error("input");
   return {
+    make,
+    car,
     group,
     completed: false,
     name,
@@ -199,16 +241,108 @@ function init(a: Account, lock = ""): Job {
     run: 0,
   };
 }
+// Keep payment URLs out of job snapshots, activity logs and disk.
+type PaymentEntry = {
+  tab: Page;
+  encrypted?: Buffer;
+  expires: number;
+  key: string;
+  qty: number;
+  sent?: boolean;
+  sending?: boolean;
+};
+const payments = new Map<string, PaymentEntry>();
+function currentPayment(id: string) {
+  const entry = payments.get(id);
+  if (!entry) return;
+  if (
+    entry.expires <= Date.now() ||
+    entry.tab.isClosed() ||
+    !gatewayUrl(entry.tab.url())
+  ) {
+    payments.delete(id);
+    return;
+  }
+  return entry;
+}
 function persistLock(j: Job, value: string) {
   db.prepare("UPDATE accounts SET result=? WHERE id=?").run(value, j.id);
+  payments.delete(j.id);
+  j.delivery = undefined;
   j.lock = value;
 }
+const tg = telegram(
+  () => {
+    const row = db.prepare("SELECT data FROM telegram_config WHERE id=1").get();
+    return row
+      ? JSON.parse(
+          safeStorage.decryptString(Buffer.from(row.data as Uint8Array)),
+        )
+      : undefined;
+  },
+  (r) => {
+    if (r)
+      db.prepare("INSERT OR REPLACE INTO telegram_config VALUES(1,?)").run(
+        safeStorage.encryptString(JSON.stringify(r)),
+      );
+    else db.exec("DELETE FROM telegram_config");
+  },
+);
+async function deliver(j: Job, entry: PaymentEntry, manual: boolean) {
+  if (
+    !entry.encrypted ||
+    entry.sent ||
+    entry.sending ||
+    j.completed ||
+    currentPayment(j.id) !== entry
+  )
+    return { error: "لینک در دسترس نیست یا قبلاً ارسال شده است." };
+  const link = safeStorage.decryptString(entry.encrypted);
+  if (link !== entry.tab.url()) return { error: "نشانی درگاه تغییر کرده است." };
+  entry.sending = true;
+  try {
+    const result = await tg.send(
+      link,
+      { name: j.name, size: j.size, qty: entry.qty },
+      manual,
+    );
+    entry.sent = result === true;
+    j.delivery = entry.sent
+      ? "تلگرام • لینک ارسال شد"
+      : result === "manual"
+        ? "تلگرام • آماده ارسال دستی"
+        : "تلگرام • گیرنده تنظیم نشده";
+  } catch {
+    j.delivery =
+      "تلگرام • ارسال تأیید نشد، قبل از تلاش دوباره پیام‌ها را بررسی کنید";
+  } finally {
+    entry.sending = false;
+  }
+  log(j, j.delivery);
+  return entry.sent ? {} : { error: j.delivery };
+}
 async function command(action: string, x: any) {
+  if (action.startsWith("tg")) return tg.settings(action, x);
+  if (action === "paymentLink") {
+    const entry = currentPayment(x.id);
+    if (entry?.encrypted && !jobs.get(x.id)?.completed) {
+      const link = safeStorage.decryptString(entry.encrypted);
+      if (link === entry.tab.url()) return { link };
+    }
+    return {};
+  }
   if (action === "state")
     return {
       jobs: Array.from(jobs.values(), ({ page, ...j }) => ({
         ...j,
-        hasCode: codes.has(j.id),
+        paymentKey: currentPayment(j.id)?.key,
+        sent: currentPayment(j.id)?.sent,
+        payment: currentPayment(j.id)?.encrypted
+          ? "link"
+          : currentPayment(j.id)
+            ? "tab"
+            : undefined,
+        hasCode: hasCode(j.id),
         online: !!page && at(page, listing),
         opened: !!page,
       })),
@@ -249,6 +383,7 @@ async function command(action: string, x: any) {
       throw Error("busy");
     for (const job of selected) {
       job.preview = x.preview === true;
+      job.autoGateway = !job.preview && x.autoGateway !== false;
       job.start = start;
       job.end = start + x.minutes * 60000;
       job.run++;
@@ -264,7 +399,6 @@ async function command(action: string, x: any) {
   if (action === "stopAll" || action === "stop") {
     for (const item of jobs.values())
       if ((action === "stopAll" || item === j) && item.armed) {
-        codes.delete(item.id);
         item.run++;
         item.armed = "";
         log(
@@ -276,6 +410,86 @@ async function command(action: string, x: any) {
   }
   if (action === "open" && j) return open(j);
   if (j && (j.armed || j.busy || j.opening)) throw Error("busy");
+  if (j && action === "sendPayment") {
+    const entry = currentPayment(j.id);
+    if (!entry || entry.key !== x.key)
+      return { error: "لینک درگاه تغییر کرده یا منقضی شده است." };
+    j.busy = true;
+    try {
+      return await deliver(j, entry, true);
+    } finally {
+      j.busy = false;
+    }
+  }
+  if (j && !j.completed && action === "payment") {
+    const existing = currentPayment(j.id);
+    if (existing) {
+      await existing.tab.bringToFront();
+      if (existing.encrypted) {
+        const link = safeStorage.decryptString(existing.encrypted);
+        if (link === existing.tab.url()) return { link };
+      }
+      return {};
+    }
+    const parts = j.lock.match(
+      /^در سبد • ([۰-۹0-9]+) حلقه • (.+) • پرداخت دستی$/,
+    );
+    if (!parts) throw Error("verify");
+    const qty = Number(normalize(parts[1]));
+    if (!qty || (j.qty && j.qty !== qty)) throw Error("verify");
+    j.busy = true;
+    try {
+      if (!j.page) await open(j);
+      const p = j.page;
+      if (!p || !at(p, checkout)) throw Error("verify");
+      const body = normalize(
+        await p.locator("body").innerText({ timeout: 2000 }),
+      );
+      if (
+        !body.match(/کدملی[:：]?(\d{10})/) ||
+        body.match(/کدملی[:：]?(\d{10})/)?.[1] !== userFor(j)
+      )
+        throw Error("verify");
+      const { tab, link } = await goToGateway(
+        p,
+        { model: parts[2], size: j.size },
+        qty,
+        () => j.page === p && !j.completed,
+      );
+      const entry = {
+        tab,
+        qty,
+        key: randomUUID(),
+        encrypted: link ? safeStorage.encryptString(link) : undefined,
+        expires: Date.now() + 600000,
+      };
+      payments.set(j.id, entry);
+      const initial = tab.url();
+      const invalidate = () => {
+        if (tab.url() !== initial) {
+          if (payments.get(j.id) === entry) payments.delete(j.id);
+          tab.off("framenavigated", invalidate);
+        }
+      };
+      tab.on("framenavigated", invalidate);
+      tab.once("close", () => {
+        if (payments.get(j.id) === entry) payments.delete(j.id);
+      });
+      log(
+        j,
+        link
+          ? "درگاه باز شد • پرداخت دستی"
+          : "درگاه باز شد • ادامه در همان مرورگر",
+      );
+      if (link && tab.url() === link && currentPayment(j.id) === entry) {
+        await deliver(j, entry, false);
+      }
+      await tab.bringToFront().catch(() => {});
+      return { link };
+    } finally {
+      j.busy = false;
+    }
+  }
   if (j && action === "completion") {
     if (typeof x.completed !== "boolean") throw Error("input");
     db.prepare("UPDATE accounts SET data=? WHERE id=?").run(
@@ -291,7 +505,10 @@ async function command(action: string, x: any) {
       j.id,
     );
     j.completed = x.completed;
-    if (j.completed) codes.delete(j.id);
+    if (j.completed) {
+      clearCode(j.id);
+      payments.delete(j.id);
+    }
     log(
       j,
       j.completed ? "خرید تکمیل شد • خارج از پایش" : "بازگشت به فهرست حساب‌ها",
@@ -299,6 +516,10 @@ async function command(action: string, x: any) {
     return;
   }
   if (j?.completed && action !== "delete") throw Error("completed");
+  if (j && !j.lock && !j.completed && action === "edit")
+    return { user: userFor(j), saved: hasCode(j.id) };
+  if (j && !j.lock && !j.completed && action === "reveal")
+    return { code: dailyCode(j.id) };
   if (action === "save") {
     if ((x.id && !j) || j?.lock) throw Error("locked");
     const a = checkInput(x);
@@ -323,16 +544,24 @@ async function command(action: string, x: any) {
         .close()
         .catch(() => {});
     }
+    const replace = !!code || x.clearCode === true || old !== user;
+    const until = code ? Date.now() + 86400000 : 0;
     db.prepare(
-      "INSERT INTO accounts(id,data,login) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,login=excluded.login,session=CASE WHEN ?=1 THEN NULL ELSE accounts.session END",
+      "INSERT INTO accounts(id,data,login,daily,expires) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data,login=excluded.login,session=CASE WHEN ?=1 THEN NULL ELSE accounts.session END, daily=CASE WHEN ?=1 THEN excluded.daily ELSE accounts.daily END, expires=CASE WHEN ?=1 THEN excluded.expires ELSE accounts.expires END",
     ).run(
       a.id,
       JSON.stringify(a),
       safeStorage.encryptString(user),
-      old !== user ? 1 : 0,
+      code ? safeStorage.encryptString(code) : null,
+      until,
+      Number(old !== user),
+      Number(replace),
+      Number(replace),
     );
-    if (old !== user) codes.delete(a.id);
-    if (code) codes.set(a.id, code);
+    if (replace) {
+      if (code) expiry.set(a.id, until);
+      else expiry.delete(a.id);
+    }
     const item = j ? Object.assign(j, a, { stock: "—", last: "" }) : init(a);
     item.configured = true;
     jobs.set(a.id, item);
@@ -341,7 +570,9 @@ async function command(action: string, x: any) {
   }
   if (!j) throw Error("missing");
   if (action === "delete") {
-    codes.delete(j.id);
+    expiry.delete(j.id);
+    payments.delete(j.id);
+
     jobs.delete(j.id);
     db.prepare("DELETE FROM accounts WHERE id=?").run(j.id);
     const p = j.page;
@@ -382,23 +613,21 @@ async function prepare(j: Job) {
     if (!p) throw Error("open");
     if (
       !at(p, listing) &&
-      !at(p, origin + "/esale/login") &&
+      !at(p, loginUrl) &&
+      !at(p, origin + "/esale") &&
       !at(p, origin + "/esale/verification") &&
       !at(p, origin + "/esale/profile")
     ) {
       if (at(p, origin + "/esale/payment")) throw Error("basket");
-      await p.goto(origin + "/esale/login", { waitUntil: "domcontentloaded" });
+      await p.goto(loginUrl, { waitUntil: "commit" });
     }
     const user = userFor(j);
+    let cachedCode: string | undefined;
     if (
       !(await preparePage(
         p,
         user,
-        () => {
-          const code = codes.get(j.id) || "";
-          codes.delete(j.id);
-          return code;
-        },
+        () => (cachedCode ??= dailyCode(j.id)),
         valid,
         (msg) => log(j, msg),
       ))
@@ -475,7 +704,6 @@ async function prepare(j: Job) {
       );
     }
   } finally {
-    codes.delete(j.id);
     j.busy = false;
   }
 }
@@ -529,6 +757,7 @@ async function monitor(j: Job) {
     if (result.status === "موجود") {
       persistLock(j, "نتیجه نامشخص، سبد را بررسی کنید");
       log(j, "در حال افزودن به سبد");
+      let selectedTitle = result.title;
       const qty = await add(
         p,
         result.button,
@@ -536,6 +765,14 @@ async function monitor(j: Job) {
         j.qty,
         () => j.run === run && !!j.armed && Date.now() < j.end,
         (msg) => log(j, msg),
+        12000,
+        {
+          end: j.end,
+          requested: { size: j.size, model: j.model },
+          selected: (title) => {
+            selectedTitle = title;
+          },
+        },
       );
       j.armed = "";
       const message =
@@ -543,7 +780,7 @@ async function monitor(j: Job) {
           ? "در سبد • " +
             qty.toLocaleString("fa-IR") +
             " حلقه • " +
-            result.title +
+            selectedTitle +
             " • پرداخت دستی"
           : "در سبد • تعداد " +
             (qty || "نامشخص") +
@@ -552,6 +789,13 @@ async function monitor(j: Job) {
             " • بررسی دستی";
       persistLock(j, message);
       log(j, message);
+      if (j.autoGateway && j.run === run && message.endsWith("• پرداخت دستی")) {
+        j.busy = false;
+        await command("payment", { id: j.id }).catch(() => {
+          j.delivery = "انتقال به درگاه تأیید نشد • مرورگر را بررسی کنید";
+          log(j, j.delivery);
+        });
+      }
     } else {
       if (await refreshButton(p).isDisabled({ timeout: 800 }))
         j.gate = "closed";
@@ -575,13 +819,8 @@ async function monitor(j: Job) {
     if (j.run !== run && !j.lock) return;
     j.armed = "";
     const failure = (e as Error).message;
-    if (j.lock && ["rejected", "اتمام موجودی", "ناموجود"].includes(failure))
-      persistLock(
-        j,
-        "افزودن ناموفق • " +
-          (failure === "rejected" ? "سه تلاش" : failure) +
-          " • بررسی دستی",
-      );
+    if (j.lock && ["اتمام موجودی", "ناموجود"].includes(failure))
+      persistLock(j, "افزودن ناموفق • " + failure + " • بررسی دستی");
     log(j, j.lock || "بررسی ناموفق، صفحه و ورود را کنترل کنید");
   } finally {
     j.busy = false;
@@ -593,7 +832,6 @@ function tick() {
   for (const j of jobs.values()) {
     if (!j.armed) continue;
     if (t >= j.end) {
-      codes.delete(j.id);
       j.armed = "";
       j.run++;
       log(j, "پایان پایش • " + j.stock);
@@ -619,7 +857,7 @@ else
     app.setAppUserModelId("ir.kavirsales.desktop");
     db = new DatabaseSync(path.join(app.getPath("userData"), "kavir.db"));
     db.exec(
-      "PRAGMA foreign_keys=ON;PRAGMA secure_delete=ON;CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,data TEXT,session BLOB,result TEXT DEFAULT '');CREATE TABLE IF NOT EXISTS events(t TEXT,id TEXT REFERENCES accounts(id) ON DELETE CASCADE,msg TEXT)",
+      "CREATE TABLE IF NOT EXISTS telegram_config(id INTEGER PRIMARY KEY,data BLOB);PRAGMA foreign_keys=ON;PRAGMA secure_delete=ON;CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,data TEXT,session BLOB,result TEXT DEFAULT '');CREATE TABLE IF NOT EXISTS events(t TEXT,id TEXT REFERENCES accounts(id) ON DELETE CASCADE,msg TEXT)",
     );
     if (
       !db
@@ -628,6 +866,18 @@ else
         .some((r) => r.name === "login")
     )
       db.exec("ALTER TABLE accounts ADD COLUMN login BLOB");
+    const columns = db.prepare("PRAGMA table_info(accounts)").all();
+    if (!columns.some((c) => c.name === "daily"))
+      db.exec("ALTER TABLE accounts ADD COLUMN daily BLOB");
+    if (!columns.some((c) => c.name === "expires"))
+      db.exec("ALTER TABLE accounts ADD COLUMN expires INTEGER DEFAULT 0");
+    db.prepare(
+      "UPDATE accounts SET daily=NULL,expires=0 WHERE daily IS NOT NULL AND expires<=?",
+    ).run(Date.now());
+    for (const row of db
+      .prepare("SELECT id,expires FROM accounts WHERE daily IS NOT NULL")
+      .all())
+      expiry.set(String(row.id), Number(row.expires));
     for (const row of db.prepare("SELECT * FROM accounts").all())
       jobs.set(String(row.id), {
         ...init(JSON.parse(String(row.data)), String(row.result)),
@@ -661,6 +911,9 @@ else
           match: "یک محصول یکتا پیدا نشد. طرح گل و سایز را بررسی کنید.",
           listing: "ابتدا وارد حساب شوید و صفحه خرید را باز کنید.",
           locked: "ابتدا نتیجه سبد را بررسی کنید.",
+          verify: "هویت، تعداد یا سبد تأیید نشد. صفحه همین حساب را بررسی کنید.",
+          bank: "انتخاب اقتصاد نوین تأیید نشد.",
+          gateway: "انتقال تأیید نشد. همان مرورگر را بررسی کنید.",
           busy: "ابتدا پایش را متوقف کنید.",
         };
         return {

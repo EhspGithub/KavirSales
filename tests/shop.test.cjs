@@ -183,3 +183,96 @@ test("green requires verified basket, red for stock or failure, amber for review
     assert.equal(tone(msg), "failed");
   assert.equal(tone("نتیجه نامشخص، سبد را بررسی کنید"), "uncertain");
 });
+
+test("temporary Persian rejection in reused toast retries twice, silent stale message never retries", async () => {
+  const b = await chromium.launch({ channel: "chrome" });
+  try {
+    const p = await b.newPage();
+    await p.route("**/*", (r) =>
+      r.fulfill({
+        contentType: "text/html; charset=utf-8",
+        body: '<article><h3>KB77</h3>205/60R15<button onclick="buy()">خرید</button></article><div id="toast"></div><script>window.count=0;function buy(){count++;if(!window.silent)document.querySelector("#toast").textContent="لطفاً چند لحظه صبر کنید و دوباره امتحان کنید."}</script>',
+      }),
+    );
+    await p.goto(listing);
+    const choice = { size: "205/60R15", model: "KB77" };
+    const { button } = await inspect(p, choice);
+    const reports = [];
+    await assert.rejects(
+      add(
+        p,
+        button,
+        choice,
+        1,
+        () => true,
+        (m) => reports.push(m),
+        800,
+      ),
+      /retryLater/,
+    );
+    assert.equal(reports.length, 2);
+    assert.equal(await p.evaluate(() => count), 3);
+    await p.evaluate(() => (window.silent = true));
+    await assert.rejects(
+      add(
+        p,
+        button,
+        choice,
+        1,
+        () => true,
+        () => {},
+        300,
+      ),
+      /checkout/,
+    );
+    assert.equal(await p.evaluate(() => count), 4);
+  } finally {
+    await b.close();
+  }
+});
+
+test(
+  "screenshot toast retries beyond three clicks, switches only after stock loss, stops at first cart",
+  { timeout: 40000 },
+  async () => {
+    const b = await chromium.launch({ channel: "chrome" });
+    try {
+      const p = await b.newPage();
+      await p.route("**/*", (r) =>
+        r.fulfill({
+          contentType: "text/html; charset=utf-8",
+          body:
+            r.request().url() === listing
+              ? '<article id="first"><h3>Elegance KB12</h3>165/65R13<button onclick="buy(12)">افزودن به سبد خرید</button></article><article><h3>Smart KB26</h3>165/65R13<button onclick="buy(26)">افزودن به سبد خرید</button></article><script>window.clicks=[];function buy(n){clicks.push(n);sessionStorage.clicks=JSON.stringify(clicks);if(clicks.length===4){location.href="/esale/payment";return}if(clicks.length===3)document.querySelector("#first button").outerHTML="ناموجود";const t=document.createElement("h2");t.className="swal2-title";t.textContent="لطفاً چند لحظه صبر کرده و دوباره تلاش کنید.";document.body.append(t);setTimeout(()=>t.remove(),500)}</script>'
+              : '<div>سبد خرید</div><h3>Smart KB26</h3>165/65R13<div role="group" aria-label="تعداد تایر"><span role="status">۲</span></div>',
+        }),
+      );
+      await p.goto(listing);
+      const requested = { size: "165/65R13", model: "" };
+      const first = await inspect(p, requested);
+      let selected = first.title;
+      const qty = await add(
+        p,
+        first.button,
+        { ...requested, model: selected },
+        2,
+        () => true,
+        () => {},
+        1500,
+        {
+          requested,
+          end: Date.now() + 30000,
+          selected: (title) => (selected = title),
+        },
+      );
+      assert.equal(qty, 2);
+      assert.equal(selected, "Smart KB26");
+      assert.deepEqual(
+        await p.evaluate(() => JSON.parse(sessionStorage.clicks)),
+        [12, 12, 12, 26],
+      );
+    } finally {
+      await b.close();
+    }
+  },
+);

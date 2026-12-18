@@ -6,6 +6,7 @@
     "skipLibCheck": true,
     "esModuleInterop": true,
     "noEmit": true,
+    "resolveJsonModule": true,
     "strict": true
   },
   "include": ["src"]

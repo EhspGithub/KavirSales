@@ -1,5 +1,9 @@
 import type { Page } from "playwright-core";
 import { origin, listing, at } from "./shop";
+export const loginUrl = origin + "/esale/login";
+export function entryUrl(hasSession: boolean, hasCode: boolean) {
+  return hasSession && !hasCode ? listing : loginUrl;
+}
 type Login = { user: string; pass: string; done: string[] };
 const loginStep: (input: Login) => string = require("./login.js");
 export async function preparePage(
@@ -9,6 +13,7 @@ export async function preparePage(
   active: () => boolean,
   notice: (msg: string) => void,
 ) {
+  const started = Date.now();
   const done: string[] = [];
   let last = "",
     since = Date.now(),
@@ -16,13 +21,20 @@ export async function preparePage(
   while (active() && !p.isClosed()) {
     const verify = at(p, origin + "/esale/verification");
     if (!p.url().startsWith(origin + "/esale")) throw Error("outside");
-    if (verify) await p.waitForLoadState("domcontentloaded", { timeout: 8000 });
+
     if (!active()) return false;
     const pass = verify && !done.includes("password") ? takeCode() : "";
+    // Subscribe before clicking so even a fast redirect wakes the next step.
+    let wake!: () => void;
+    const loaded = new Promise<void>((resolve) => {
+      wake = resolve;
+    });
+    p.once("domcontentloaded", wake);
     const result = await p
       .evaluate(loginStep, { user, pass, done })
       .catch(() => "wait");
-    if (pass && !done.includes("password")) done.push("password");
+    p.off("domcontentloaded", wake);
+
     if (!active()) return false;
     if (result === "ready" && at(p, listing)) return true;
     if (["wrong", "basket", "outside", "identity"].includes(result))
@@ -41,7 +53,9 @@ export async function preparePage(
         result === "user"
           ? "شناسه ارسال شد"
           : result === "password"
-            ? "کد ورود ارسال شد"
+            ? "کد ورود ارسال شد • " +
+              (Date.now() - started).toLocaleString("fa-IR") +
+              " میلی‌ثانیه از شروع فرم‌ها"
             : "در حال باز کردن فهرست خرید",
       );
     } else if (
@@ -52,7 +66,22 @@ export async function preparePage(
       notice("ورود را در مرورگر همین حساب تکمیل کنید");
       await p.bringToFront().catch(() => {});
     }
-    await new Promise((resolve) => setTimeout(resolve, prompted ? 450 : 125));
+    p.once("domcontentloaded", wake);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        loaded,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(
+            resolve,
+            prompted ? 200 : verify || at(p, loginUrl) ? 35 : 100,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      p.off("domcontentloaded", wake);
+    }
   }
   return false;
 }

@@ -132,10 +132,12 @@ public class Main extends Activity {
             return ok;
         }
         if(o!=null&&o.armed)return reply("ابتدا پایش را متوقف کنید");
+        if(o!=null&&!o.completed&&!o.locked()&&action.equals("edit"))return new JSONObject().put("user",o.user).put("saved",o.hasCode());
+        if(o!=null&&!o.completed&&!o.locked()&&action.equals("reveal"))return new JSONObject().put("code",o.daily());
         if(o!=null&&action.equals("completion")){
             o.completed=x.getBoolean("completed");
             o.prefs.edit().putBoolean("completed",o.completed).apply();
-            if(o.completed)o.code="";
+            if(o.completed){o.code="";o.prefs.edit().remove("daily").remove("expires").apply();}
             o.record(o.completed?"خرید تکمیل شد • خارج از پایش":"بازگشت به فهرست حساب‌ها");
             return ok;
         }
@@ -162,7 +164,7 @@ public class Main extends Activity {
         String size=digits(x.optString("size")).toUpperCase(Locale.US).replace(" ","");
         String model=digits(x.optString("model")).toUpperCase(Locale.US);
         int qty=x.getInt("qty");
-        if(!id.matches("[0-9]{10}")||name.isEmpty()||name.length()>40||group.length()>50||model.length()>70||!size.matches("[0-9]{3}/[0-9]{2}R[0-9]{2}")||qty<0||qty>4)return reply("نام، کد ملی، سایز و تعداد را بررسی کنید");
+        if(!id.matches("[0-9]{10}")||name.isEmpty()||name.length()>40||group.length()>50||model.length()>70||!size.matches("(?:[0-9]{3}/[0-9]{2}R[0-9]{2}[ZR]?|[0-9]{3}R[0-9]{2}C)")||qty<0||qty>4)return reply("نام، کد ملی، سایز و تعداد را بررسی کنید");
         for(Order item:orders)if(item!=o&&item.user.equals(id))return reply("کد ملی تکراری است");
         if(o!=null&&!o.user.isEmpty()&&!o.user.equals(id))return reply("برای تغییر کد ملی، حساب جدید بسازید");
         if(!multi&&o==null&&!orders.isEmpty())return reply("برای جداسازی حساب‌ها WebView چندپروفایلی لازم است");
@@ -173,8 +175,10 @@ public class Main extends Activity {
             o=new Order(slot);orders.add(o);
         }
         o.user=id;o.name=name;o.group=group;o.size=size;o.model=model;o.qty=qty;
-        if(!x.optString("code").isEmpty())o.code=digits(x.optString("code"));
-        o.prefs.edit().putString("login",encrypted).putString("name",name).putString("group",group).putString("size",size).putString("model",model).putInt("qty",qty).apply();
+        String daily=digits(x.optString("code"));
+        if(!daily.isEmpty())o.prefs.edit().putString("daily",Dashboard.encrypt(daily)).putLong("expires",System.currentTimeMillis()+86400000L).apply();
+        else if(x.optBoolean("clearCode"))o.prefs.edit().remove("daily").remove("expires").apply();
+        o.prefs.edit().putString("make",x.optString("make")).putString("car",x.optString("car")).putString("login",encrypted).putString("name",name).putString("group",group).putString("size",size).putString("model",model).putInt("qty",qty).apply();
         o.record("سفارش ذخیره شد");
         return ok;
     }
@@ -228,7 +232,7 @@ public class Main extends Activity {
             if(phase.startsWith(summary()+" • "))phase=phase.substring(summary().length()+3);
             return new JSONObject().put("id",""+slot).put("name",name).put("model",model).put("size",size).put("qty",qty)
                 .put("group",group).put("completed",completed).put("phase",phase).put("stock",stock.isEmpty()?"—":stock)
-                .put("armed",armed?"yes":"").put("busy",armed).put("configured",!user.isEmpty()).put("hasCode",!code.isEmpty())
+                .put("armed",armed?"yes":"").put("busy",armed).put("configured",!user.isEmpty()).put("hasCode",hasCode()).put("make",prefs.getString("make","")).put("car",prefs.getString("car",""))
                 .put("last",last).put("start",start).put("end",end).put("opened",web!=null).put("online",web!=null&&listing.equals(web.getUrl()))
                 .put("lock",locked()?prefs.getString("result","سبد را بررسی کنید"):"");
         }
@@ -273,6 +277,14 @@ public class Main extends Activity {
             title.setText(name);dashboard.setVisibility(View.GONE);shop.setVisibility(View.VISIBLE);
         }
         String summary(){return name+"  "+(model.isEmpty()?"همه مدل‌ها":model)+"  "+size+(qty>0?" • "+qty:"");}
+        boolean hasCode(){
+            if(!prefs.contains("daily"))return false;
+            if(prefs.getLong("expires",0)>System.currentTimeMillis())return true;
+            prefs.edit().remove("daily").remove("expires").apply();return false;
+        }
+        String daily(){
+            try{return hasCode()?Dashboard.decrypt(prefs.getString("daily","")):"";}catch(Exception e){return "";}
+        }
         boolean locked(){return prefs.getBoolean("lock",false);}
         void stop(String text){
             generation++;armed=false;code="";
@@ -300,6 +312,7 @@ public class Main extends Activity {
             String url=web.getUrl();
             if(url==null||!url.startsWith("https://kavirtire.ir/esale")){stop("صفحه ورود را بررسی کنید");return;}
             boolean verify=url.split("[?#]")[0].equals("https://kavirtire.ir/esale/verification");
+            if(verify&&!done.toString().contains("password"))code=daily();
             String input="({user:"+JSONObject.quote(user)+",pass:"+JSONObject.quote(verify?code:"")+",done:"+done+"})";
             if(verify)code="";
             web.evaluateJavascript(login+input,raw->{
@@ -320,14 +333,14 @@ public class Main extends Activity {
         if(!loading&&listing.equals(web.getUrl())){
             web.evaluateJavascript(outcome+"(false)",raw->{
                 if(!armed||id!=generation)return;
-                if("\"failed\"".equals(raw)){
-                    if(attempt>=3){stop("افزودن ناموفق • سه تلاش • بررسی دستی");return;}
+                boolean temporary="\"retry\"".equals(raw);
+                if(temporary||"\"failed\"".equals(raw)){
                     record("افزودن ناموفق • بررسی برای تلاش "+(attempt+1));
                     web.postDelayed(()->{
                         if(!armed||id!=generation)return;
-                        if(listing.equals(web.getUrl()))step(id,"retry");
+                        if(listing.equals(web.getUrl())){args="("+JSONObject.quote(model)+","+JSONObject.quote(size)+",";step(id,"retry");}
                         else verifyCart(id,prev,deadline);
-                    },attempt*1000L);
+                    },Math.min(10000L,(temporary?2500L:1000L)<<Math.min(4,attempt-1)));
                 }else if("\"blocked\"".equals(raw))stop("سبد را دستی بررسی کنید");
                 else web.postDelayed(()->verifyCart(id,prev,deadline),150);
             });return;
@@ -357,12 +370,12 @@ public class Main extends Activity {
         web.evaluateJavascript(script+args+JSONObject.quote(mode)+")",raw->{
             if(!armed||generation!=id)return;
             String value=raw==null?"":raw.replace("\"","");
-            if((mode.equals("retry")&&!value.equals("ready"))||(mode.equals("buy")&&!value.equals("sent"))){stop("افزودن ناموفق • بررسی دستی");return;}
+            if((mode.equals("retry")&&!value.equals("ready")&&!value.startsWith("target"))||(mode.equals("buy")&&!value.equals("sent"))){stop("افزودن ناموفق • بررسی دستی");return;}
             if(value.startsWith("target")){
                 target=android.net.Uri.decode(value.substring(6));
                 if(target.isEmpty()){stop("مدل نامشخص");return;}
                 args="("+JSONObject.quote(target)+","+JSONObject.quote(size)+",";
-                step(id,"poll");return;
+                step(id,mode.equals("retry")?"retry":"poll");return;
             }
             if(value.endsWith("End")||value.endsWith("Empty")){
                 String current=value.endsWith("End")?"اتمام موجودی":"ناموجود";

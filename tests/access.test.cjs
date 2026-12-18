@@ -1,8 +1,15 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright-core");
-const { preparePage } = require("../out/access.cjs");
+const { preparePage, entryUrl } = require("../out/access.cjs");
 const { origin, listing, inspect, add } = require("../out/shop.cjs");
+test("daily code starts at login even with a stored session", () => {
+  for (const saved of [false, true]) {
+    assert.equal(entryUrl(saved, true), origin + "/esale/login");
+  }
+  assert.equal(entryUrl(false, false), origin + "/esale/login");
+  assert.equal(entryUrl(true, false), listing);
+});
 test(
   "two isolated sign-ins through daily code and profile to matching carts",
   { timeout: 25000 },
@@ -59,7 +66,8 @@ test(
             }
             return r.abort();
           });
-          await p.goto(origin + "/esale/login");
+          await p.goto(entryUrl(Boolean(i), true));
+          const listeners = p.listenerCount("domcontentloaded");
           const until = Date.now() + 10000;
           assert.ok(
             await preparePage(
@@ -71,6 +79,7 @@ test(
             ),
           );
           assert.equal(p.url(), listing);
+          assert.equal(p.listenerCount("domcontentloaded"), listeners);
           await assert.rejects(
             preparePage(
               p,

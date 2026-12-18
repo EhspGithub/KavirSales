@@ -575,3 +575,89 @@ body:has(.overlay) {
     z-index: 5;
   }
 }
+
+.inputWrap {
+  position: relative;
+}
+.inputWrap input {
+  padding-left: 42px;
+  margin: 0;
+}
+.inputWrap button {
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  bottom: 2px;
+  background: transparent;
+  border: 0;
+  color: #156966;
+  padding: 0 10px;
+}
+.vehiclePair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.pick label {
+  margin-bottom: 5px;
+}
+.choices {
+  max-height: 160px;
+  overflow: auto;
+  border: 1px solid #c8dcd9;
+  border-radius: 10px;
+  background: white;
+  padding: 3px;
+}
+.choices button {
+  display: block;
+  text-align: start;
+  width: 100%;
+  border: none;
+  padding: 7px;
+  background: white;
+  color: #163943;
+}
+.choices button:hover,
+.choices button[aria-selected="true"] {
+  background: #e2f5ef;
+}
+.codeHint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #52666e;
+  margin-top: 5px;
+}
+.codeHint button {
+  padding: 3px 8px;
+  font-size: 12px;
+  color: #a52a30;
+}
+@media (max-width: 500px) {
+  .vehiclePair {
+    display: block;
+  }
+}
+
+.payment {
+  display: grid;
+  gap: 6px;
+  max-width: 250px;
+  margin: 6px 0;
+}
+.payment button {
+  background: #076c60;
+  color: white;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.payment input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  font: 12px monospace;
+}
+.payment [role="alert"] {
+  color: #a72434;
+}

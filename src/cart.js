@@ -13,7 +13,7 @@ module.exports = function cartStep({ size, model, qty, previous = 0 }) {
       .toUpperCase();
   const text = document.body.innerText;
   const sizes =
-    text.match(/[0-9۰-۹٠-٩]{3}\s*\/\s*[0-9۰-۹٠-٩]{2}\s*R\s*[0-9۰-۹٠-٩]{2}/gi) ||
+    text.match(/[0-9۰-۹٠-٩]{3}(?:\s*\/\s*[0-9۰-۹٠-٩]{2})?\s*R\s*[0-9۰-۹٠-٩]{2}[CZR]?/gi) ||
     [];
   const headings = [
     ...document.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading]"),

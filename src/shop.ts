@@ -4,6 +4,8 @@ export const listing = origin + "/esale/products";
 export const checkout = origin + "/esale/payment";
 export type Choice = { model: string; size: string };
 export type Account = Choice & {
+  make?: string;
+  car?: string;
   group?: string;
   completed?: boolean;
   id: string;
@@ -71,7 +73,7 @@ export async function inspect(p: Page, choice: Choice) {
           ?.textContent?.trim() || "",
       size:
         (card as HTMLElement).innerText.match(
-          /[0-9۰-۹٠-٩]{3}\s*\/\s*[0-9۰-۹٠-٩]{2}\s*R\s*[0-9۰-۹٠-٩]{2}/i,
+          /[0-9۰-۹٠-٩]{3}(?:\s*\/\s*[0-9۰-۹٠-٩]{2})?\s*R\s*[0-9۰-۹٠-٩]{2}[CZR]?/i,
         )?.[0] || "",
       text: (card as HTMLElement).innerText,
       available: [...card.querySelectorAll("button,[role=button]")].some(
@@ -169,6 +171,7 @@ export async function add(
   allowed = () => true,
   report = (msg: string) => {},
   waitMs = 12000,
+  watch?: { end: number; requested: Choice; selected: (title: string) => void },
 ) {
   if (!at(p, listing)) throw Error("listing");
   let limited = false;
@@ -177,20 +180,23 @@ export async function add(
   };
   p.on("response", check);
   try {
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; ; attempt++) {
       if (!at(p, listing)) break;
       if (
         (await p.evaluate(outcome, true)) !== "ready" ||
         !allowed() ||
+        (watch && Date.now() >= watch.end) ||
         limited
       )
         throw Error("blocked");
       await button.click({ timeout: 1800 });
       const until = Date.now() + waitMs;
-      let rejected = false;
+      let rejected = false,
+        retryLater = false;
       while (at(p, listing) && Date.now() < until && !limited) {
         const status = await p.evaluate(outcome, false).catch(() => "outside");
-        if (status === "failed") {
+        if (status === "failed" || status === "retry") {
+          retryLater = status === "retry";
           rejected = true;
           break;
         }
@@ -198,16 +204,33 @@ export async function add(
         await p.waitForTimeout(100);
       }
       if (!rejected) break;
-      if (attempt === 2) throw Error("rejected");
+      if (!watch && attempt === 2)
+        throw Error(retryLater ? "retryLater" : "rejected");
+      if (!allowed() || limited) throw Error("blocked");
       report(
-        "افزودن ناموفق • بررسی برای تلاش " +
+        (retryLater ? "درخواست سایت برای تلاش مجدد • " : "") +
+          "افزودن ناموفق • بررسی برای تلاش " +
           (attempt + 2).toLocaleString("fa-IR"),
       );
-      await p.waitForTimeout(1000 * (attempt + 1));
+      // The store explicitly requests a pause. Back off during sustained failures.
+      const pause = Math.min(
+        10000,
+        (retryLater ? 2500 : 1000) * 2 ** Math.min(4, attempt),
+      );
+      const resume = Date.now() + pause;
+      while (at(p, listing) && Date.now() < resume) {
+        if (limited || !allowed() || (watch && Date.now() >= watch.end))
+          throw Error("blocked");
+        await p.waitForTimeout(Math.min(150, Math.max(1, resume - Date.now())));
+      }
       if (!at(p, listing)) break;
       if (!allowed() || limited) throw Error("blocked");
-      const result = await inspect(p, choice);
+      const result = await inspect(p, watch?.requested ?? choice);
       if (result.status !== "موجود") throw Error(result.status);
+      if (watch) {
+        choice = { model: result.title, size: choice.size };
+        watch.selected(result.title);
+      }
       button = result.button;
     }
     if (!at(p, checkout)) throw Error("checkout");
@@ -229,4 +252,165 @@ export function tone(msg: string) {
     return "failed";
   if (/نامشخص|بررسی دستی|سبد را بررسی/.test(msg)) return "uncertain";
   return "";
+}
+
+export function gatewayUrl(value: string) {
+  try {
+    const u = new URL(value);
+    return (
+      u.protocol === "https:" &&
+      !u.port &&
+      !u.username &&
+      !u.password &&
+      /^[a-z0-9-]+\.shaparak\.ir$/.test(u.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+export function reusableCandidate(value: string, method: string) {
+  if (method !== "GET" || !gatewayUrl(value)) return false;
+  const u = new URL(value);
+  return (
+    !u.hash &&
+    !/(?:session|cookie|password|authorization|access_token|callback|receipt|result)/i.test(
+      value,
+    ) &&
+    ([...u.searchParams.values()].some((s) => s.length >= 12) ||
+      u.pathname.split("/").some((part) => /^(?=.*\d)[\w-]{20,}$/.test(part)))
+  );
+}
+export async function goToGateway(
+  p: Page,
+  choice: Choice,
+  qty: number,
+  active: () => boolean,
+) {
+  if (!active() || !at(p, checkout) || !qty) throw Error("checkout");
+  const group = p.getByRole("radiogroup", { name: /انتخاب درگاه پرداخت/ });
+  const choices = [
+    /^(?:بانک\s*)?اقتصاد\s*نوین$/,
+    /^(?:بانک\s*)?صادرات$/,
+    /^(?:بانک\s*)?رفاه\s*کارگران$/,
+  ];
+  await group.waitFor({ state: "visible", timeout: 3000 });
+  for (const name of choices) {
+    const bank = group.getByRole("radio", { name });
+    if ((await bank.count()) !== 1 || (await bank.isDisabled())) continue;
+    try {
+      return await attemptGateway(p, choice, qty, active, name);
+    } catch (e) {
+      if (
+        !["bankUnavailable", "gatewayRejected"].includes((e as Error).message)
+      )
+        throw e;
+    }
+  }
+  throw Error("bank");
+}
+async function attemptGateway(
+  p: Page,
+  choice: Choice,
+  qty: number,
+  active: () => boolean,
+  name: RegExp,
+) {
+  const group = p.getByRole("radiogroup", { name: /انتخاب درگاه پرداخت/ });
+  const bank = group.getByRole("radio", { name });
+  await bank.waitFor({ state: "attached", timeout: 2000 });
+  if (!active() || !at(p, checkout)) throw Error("checkout");
+  try {
+    if (!(await bank.isChecked())) {
+      if (await bank.isVisible()) await bank.check({ timeout: 1500 });
+      else
+        await group
+          .locator("label")
+          .filter({ hasText: name })
+          .click({ timeout: 1500 });
+    }
+  } catch {
+    throw Error("bankUnavailable");
+  }
+  const next = p.getByRole("button", {
+    name: /^تای[یي]د و پرداخت$|^تأیید و پرداخت$/,
+  });
+  if (!(await bank.isChecked()) || !at(p, checkout) || !active())
+    throw Error("bank");
+  const live = await p.evaluate(cartStep, { ...choice, qty: 0, previous: 0 });
+  if (live !== "done" + qty || !active()) throw Error("verify");
+  const context = p.context(),
+    existing = new Set(context.pages());
+  const navigations = new Set<string>();
+  const track = (req: import("playwright-core").Request) => {
+    if (req.isNavigationRequest() && gatewayUrl(req.url()))
+      navigations.add(req.url());
+  };
+  context.on("request", track);
+  try {
+    if (!active() || !at(p, checkout)) throw Error("checkout");
+    const alerts = p.locator(
+      "[role=alert]:visible,.swal2-popup:visible,.toast-error:visible,.alert-danger:visible",
+    );
+    const before = await alerts.allInnerTexts();
+    if (!active() || !at(p, checkout)) throw Error("checkout");
+    await next.click({ timeout: 2400, noWaitAfter: true });
+    const until = Date.now() + 15000;
+    while (Date.now() < until) {
+      for (const tab of context.pages()) {
+        if (tab !== p && (existing.has(tab) || (await tab.opener()) !== p))
+          continue;
+        const url = tab.url();
+        if (!gatewayUrl(url)) continue;
+        await tab.waitForLoadState("domcontentloaded", { timeout: 6000 });
+        await tab.waitForTimeout(400);
+        if (!active() || tab.isClosed() || tab.url() !== url) continue;
+        return {
+          tab,
+          link:
+            url.length < 3500 &&
+            !/(?:session|cookie|password|authorization|access_token|callback|receipt|result)/i.test(
+              url,
+            )
+              ? url
+              : "",
+        };
+      }
+      if (
+        at(p, checkout) &&
+        active() &&
+        context.pages().every((t) => existing.has(t))
+      ) {
+        const errors = (await alerts.allInnerTexts().catch(() => [])).filter(
+          (t) => !before.includes(t),
+        );
+        if (
+          errors.some((t) =>
+            /محدودیت|سهمیه|ثبت شد|پرداخت شد|کپچا|منقضی/.test(t),
+          )
+        )
+          throw Error("gateway");
+        if (
+          errors.some(
+            (t) =>
+              /درگاه|بانک/.test(t) &&
+              /ناموفق|خطا|در دسترس نیست|غیرفعال|اختلال|درگاه دیگری|امکان پذیر نیست|مشکل/.test(
+                t,
+              ),
+          )
+        ) {
+          await p.waitForTimeout(500);
+          if (
+            at(p, checkout) &&
+            context.pages().every((t) => existing.has(t)) &&
+            navigations.size === 0
+          )
+            throw Error("gatewayRejected");
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw Error("gateway");
+  } finally {
+    context.off("request", track);
+  }
 }

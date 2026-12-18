@@ -90,7 +90,7 @@ export async function readOrders(file: File) {
       Object.values(v).includes("#FORMULA") ||
       !/^\d{10}$/.test(id) ||
       !data.name ||
-      !/^\d{3}\/\d{2}R\d{2}$/.test(data.size) ||
+      !/^(?:\d{3}\/\d{2}R\d{2}[ZR]?|\d{3}R\d{2}C)$/.test(data.size) ||
       ![0, 1, 2, 3, 4].includes(data.qty);
     items.push({ row: row.getAttribute("r"), invalid, data });
   }

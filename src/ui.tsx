@@ -1,3 +1,5 @@
+import catalog from "./vehicles.json";
+import { Eye, EyeOff, ChevronDown } from "lucide-react";
 import { readOrders } from "./excel";
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -25,6 +27,10 @@ import type { Account } from "./shop";
 import { pageWatchStart } from "./timing";
 import { scheduleStart, tone } from "./shop";
 type Row = Account & {
+  paymentKey?: string;
+  sent?: boolean;
+  delivery?: string;
+  payment?: "link" | "tab";
   phase: string;
   armed: string;
   online: boolean;
@@ -44,6 +50,10 @@ type Data = {
   logs: { t: string; name: string; msg: string }[];
 };
 const empty = {
+  make: "",
+  car: "",
+  saved: false,
+  clearCode: false,
   id: "",
   name: "",
   group: "",
@@ -53,6 +63,350 @@ const empty = {
   user: "",
   code: "",
 };
+const keyOf = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/ي/g, "ی")
+    .replace(/ك/g, "ک")
+    .replace(/[۰-۹]/g, (c) => String(c.charCodeAt(0) - 1776))
+    .replace(/[\s\u200c]/g, "");
+function Pick({
+  title,
+  value,
+  options,
+  change,
+  required = false,
+}: {
+  title: string;
+  value: string;
+  options: string[];
+  change: (v: string) => void;
+  required?: boolean;
+}) {
+  const [open, show] = useState(false),
+    [filter, setFilter] = useState(false),
+    [idx, focus] = useState(-1);
+  const id = React.useId();
+  const list = [
+    ...new Set(
+      options.filter((x) => !filter || keyOf(x).includes(keyOf(value))),
+    ),
+  ];
+  if (!required) list.unshift("");
+  function pick(v: string) {
+    change(v);
+    show(false);
+    setFilter(false);
+    focus(-1);
+  }
+  return (
+    <div
+      className="pick"
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) {
+          show(false);
+          setFilter(false);
+        }
+      }}
+    >
+      <label htmlFor={id}>{title}</label>
+      <div className="inputWrap">
+        <input
+          id={id}
+          role="combobox"
+          aria-expanded={open}
+          aria-controls={id + "list"}
+          autoComplete="off"
+          required={required}
+          maxLength={required ? 14 : 80}
+          value={value}
+          placeholder={required ? "205/60R15" : "همه"}
+          dir={required ? "ltr" : "auto"}
+          onFocus={() => {
+            show(true);
+            focus(-1);
+          }}
+          onClick={() => show(true)}
+          onChange={(e) => {
+            setFilter(true);
+            show(true);
+            focus(-1);
+            change(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              show(false);
+              e.preventDefault();
+            }
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              show(true);
+              const n = Math.max(
+                0,
+                Math.min(
+                  list.length - 1,
+                  idx + (e.key === "ArrowDown" ? 1 : -1),
+                ),
+              );
+              focus(n);
+              document
+                .getElementById(id + n)
+                ?.scrollIntoView({ block: "nearest" });
+            }
+            if (open && e.key === "Enter") {
+              e.preventDefault();
+              if (list[idx] !== undefined) pick(list[idx]);
+              else show(false);
+            }
+          }}
+        />
+        <button
+          type="button"
+          aria-label={"فهرست " + title}
+          onClick={() => {
+            setFilter(false);
+            focus(-1);
+            show(!open);
+          }}
+        >
+          <ChevronDown />
+        </button>
+      </div>
+      {open && (
+        <div className="choices" id={id + "list"} role="listbox">
+          {list.map((s, i) => (
+            <button
+              type="button"
+              role="option"
+              aria-selected={idx === i}
+              id={id + i}
+              key={s}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => pick(s)}
+              dir="auto"
+            >
+              {s || "همه"}
+            </button>
+          ))}
+          {!list.length && <small>می‌توانید مقدار دلخواه را تایپ کنید.</small>}
+        </div>
+      )}
+    </div>
+  );
+}
+function AccountFields({
+  value: v,
+  change,
+}: {
+  value: typeof empty;
+  change: (v: typeof empty) => void;
+}) {
+  const [visible, see] = useState(false),
+    [secret, reveal] = useState("");
+  const saved = v.saved && !v.clearCode;
+  const make = catalog.makes.find((m) => keyOf(m) === keyOf(v.make));
+  const cars = catalog.cars.filter((c) => !make || c.make === make);
+  const selected = cars.filter((c) => keyOf(c.name) === keyOf(v.car));
+  const sizes = [
+    ...new Set((v.car ? selected : cars).flatMap((c) => c.sizes)),
+  ].sort();
+  return (
+    <>
+      <label>
+        نام و نام خانوادگی
+        <input
+          required
+          maxLength={40}
+          autoComplete="off"
+          placeholder="مثلاً حساب اول"
+          value={v.name}
+          onChange={(e) => change({ ...v, name: e.target.value })}
+        />
+      </label>
+      <label>
+        نام کاربری • کد ملی
+        <input
+          required
+          dir="ltr"
+          inputMode="numeric"
+          autoComplete="off"
+          maxLength={10}
+          placeholder="کد ملی ده رقمی"
+          value={v.user}
+          onChange={(e) => {
+            see(false);
+            reveal("");
+            change({ ...v, user: e.target.value, code: "", clearCode: true });
+          }}
+        />
+      </label>
+      <label htmlFor="daily">کد ورود روزانه</label>
+      <div className="inputWrap">
+        <input
+          id="daily"
+          type={visible ? "text" : "password"}
+          autoComplete="new-password"
+          dir="ltr"
+          maxLength={128}
+          placeholder={
+            saved ? "••••••••" : "در صورت داشتن نشست معتبر اختیاری است"
+          }
+          value={saved && visible ? secret : v.code}
+          onChange={(e) =>
+            change({ ...v, code: e.target.value, clearCode: true })
+          }
+        />
+        <button
+          type="button"
+          aria-label={visible ? "پنهان کردن کد" : "نمایش کد"}
+          onClick={async () => {
+            if (!visible && saved) {
+              const result = await api.call("reveal", { id: v.id });
+              if (!result?.code) {
+                alert("کد در دسترس نیست یا منقضی شده است");
+                return;
+              }
+              reveal(result.code);
+            } else reveal("");
+            see(!visible);
+          }}
+        >
+          {visible ? <EyeOff /> : <Eye />}
+        </button>
+      </div>
+      <div className="codeHint">
+        <small>ذخیرهٔ رمزگذاری‌شده تا ۲۴ ساعت</small>
+        {saved && (
+          <button
+            type="button"
+            onClick={() => {
+              see(false);
+              reveal("");
+              change({ ...v, clearCode: true, code: "" });
+            }}
+          >
+            حذف کد
+          </button>
+        )}
+      </div>
+      <div className="vehiclePair">
+        <Pick
+          title="خودروساز • اختیاری"
+          options={catalog.makes}
+          value={v.make}
+          change={(make) => change({ ...v, make, car: "", size: "" })}
+        />
+        <Pick
+          title="خودرو • اختیاری"
+          options={cars.map((c) => c.name)}
+          value={v.car}
+          change={(car) => change({ ...v, car, size: "" })}
+        />
+      </div>
+      <Pick
+        title="سایز دقیق تایر • الزامی"
+        required
+        options={(!v.car && !make) || !sizes.length ? catalog.sizes : sizes}
+        value={v.size}
+        change={(size) => change({ ...v, size })}
+      />
+      {!sizes.length && (v.car || v.make) && (
+        <small>
+          برای این انتخاب سایزی ثبت نشده است. همهٔ سایزها نمایش داده می‌شوند.
+        </small>
+      )}
+      <label>
+        مدل تایر • اختیاری
+        <input
+          dir="ltr"
+          maxLength={70}
+          placeholder="KB77"
+          value={v.model}
+          onChange={(e) => change({ ...v, model: e.target.value })}
+        />
+      </label>
+    </>
+  );
+}
+function Payment({ job }: { job: Row }) {
+  const [link, setLink] = useState(""),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    setLink("");
+    if (job.payment === "link")
+      api.call("paymentLink", { id: job.id }).then((r: any) => {
+        if (live) setLink(r?.link || "");
+      });
+    return () => {
+      live = false;
+    };
+  }, [job.payment, job.id, job.paymentKey]);
+  async function go() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api.call("payment", { id: job.id });
+      setLink(result?.link || "");
+      setError(result?.error || "");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="payment">
+      {job.delivery && <small>{job.delivery}</small>}
+      {job.payment === "link" && link && !job.sent && !job.busy && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            setError("");
+            try {
+              const r = await api.call("sendPayment", {
+                id: job.id,
+                key: job.paymentKey,
+              });
+              setError(r?.error || "");
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          ارسال به تلگرام
+        </button>
+      )}
+      <button disabled={busy || job.busy} type="button" onClick={go}>
+        {busy
+          ? "در حال بررسی سبد…"
+          : job.payment
+            ? "نمایش درگاه"
+            : "رفتن به درگاه پرداخت"}
+      </button>
+      {job.payment === "link" && link && (
+        <>
+          <label>
+            نشانی موقت درگاه
+            <input
+              dir="ltr"
+              readOnly
+              value={link}
+              onClick={(e) => e.currentTarget.select()}
+            />
+          </label>
+          <small>قابل استفاده بودن در مرورگر دیگر تضمین نشده است.</small>
+        </>
+      )}
+      {job.payment === "tab" && (
+        <small>پرداخت در همان مرورگر • لینک مستقل تأیید نشد</small>
+      )}
+      {error && <small role="alert">{error}</small>}
+    </div>
+  );
+}
 const clock = (d: string | number) =>
   new Date(d).toLocaleTimeString("fa-IR", {
     timeZone: "Asia/Tehran",
@@ -101,7 +455,155 @@ const api = desktop ?? {
     };
   },
 };
+function TelegramSettings() {
+  const [open, show] = useState(false),
+    [busy, wait] = useState(false),
+    [info, set] = useState<any>({}),
+    [token, type] = useState("");
+  async function act(action: string) {
+    wait(true);
+    try {
+      const result = await api.call(action, {
+        token: action === "tgStart" ? token : undefined,
+        nonce: info.nonce,
+        candidate: info.candidate,
+        label: info.label,
+        auto: !info.auto,
+      });
+      if (result.error) set({ ...info, error: result.error });
+      else if (action === "tgCheck") set({ ...info, ...result, error: "" });
+      else {
+        set(result);
+        type("");
+      }
+    } finally {
+      wait(false);
+    }
+  }
+  return (
+    <>
+      <button
+        onClick={() => {
+          show(true);
+          act("tgStatus");
+        }}
+      >
+        تلگرام
+      </button>
+      {open && (
+        <div className="overlay">
+          <form onSubmit={(e) => e.preventDefault()}>
+            <h2>
+              ارسال لینک درگاه
+              <button
+                disabled={busy}
+                type="button"
+                onClick={() => {
+                  show(false);
+                  set({});
+                  type("");
+                }}
+              >
+                <X />
+              </button>
+            </h2>
+            <p>
+              نام، تعداد حلقه، سایز و لینک پرداخت به گیرنده ارسال می‌شود. ممکن
+              است لینک روی دستگاه دیگر باز نشود. پرداخت دستی است.
+            </p>
+            {info.label ? (
+              <>
+                <p>
+                  گیرنده همه حساب‌ها <bdi>{info.label}</bdi>
+                </p>
+                <label className="agree">
+                  <input
+                    type="checkbox"
+                    checked={!!info.auto}
+                    disabled={busy}
+                    onChange={() => act("tgMode")}
+                  />
+                  ارسال خودکار لینک پرداخت به تلگرام
+                </label>
+                <p>
+                  {info.auto
+                    ? "لینک‌های جدید خودکار ارسال می‌شوند."
+                    : "برای هر سفارش، دکمه «ارسال به تلگرام» کنار حساب را بزنید."}
+                </p>
+                <button
+                  disabled={busy}
+                  type="button"
+                  onClick={() => act("tgOff")}
+                >
+                  قطع ارسال و حذف توکن
+                </button>
+              </>
+            ) : (
+              <>
+                <label>
+                  توکن ربات اختصاصی از BotFather
+                  <input
+                    type="password"
+                    dir="ltr"
+                    autoComplete="off"
+                    value={token}
+                    onChange={(e) => type(e.target.value)}
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={busy || !token.trim()}
+                  onClick={() => act("tgStart")}
+                >
+                  ساخت لینک اتصال
+                </button>
+                {info.url && (
+                  <>
+                    <label>
+                      این لینک را فقط برای گیرنده بفرستید. ۱۰ دقیقه اعتبار دارد.
+                      <input
+                        dir="ltr"
+                        readOnly
+                        value={info.url}
+                        onClick={(e) => e.currentTarget.select()}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => act("tgCheck")}
+                    >
+                      پس از زدن Start توسط گیرنده، بررسی کن
+                    </button>
+                  </>
+                )}
+                {info.candidate && (
+                  <>
+                    <p>
+                      شناسه گیرنده را بررسی کنید <bdi>{info.candidate}</bdi>
+                    </p>
+                    <button
+                      className="primary"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => act("tgConfirm")}
+                    >
+                      تأیید گیرنده همه حساب‌ها
+                    </button>
+                  </>
+                )}
+              </>
+            )}
+            {busy && <p>در حال بررسی…</p>}
+            {info.error && <aside>{info.error}</aside>}
+          </form>
+        </div>
+      )}
+    </>
+  );
+}
 function Dashboard() {
+  const [autoGateway, changeGateway] = useState(true);
   const [data, set] = useState<Data>({ jobs: [], logs: [] }),
     [now, time] = useState(Date.now()),
     [edit, form] = useState<typeof empty | null>(null),
@@ -253,6 +755,7 @@ function Dashboard() {
   return (
     <main>
       <header>
+        {!mobile && <TelegramSettings />}
         <div className="brand">
           <Disc3 size={35} /> کویر <small>دستیار خرید تایر</small>
           <b className="version" dir="ltr">
@@ -465,6 +968,10 @@ function Dashboard() {
               <div className="summary">
                 <div>
                   <h2>{j.name}</h2>
+                  {!mobile &&
+                    !j.completed &&
+                    j.lock.startsWith("در سبد •") &&
+                    j.lock.endsWith("• پرداخت دستی") && <Payment job={j} />}
                   <span className="tag">{j.group || "بدون گروه"}</span>
                   <small>
                     {j.online
@@ -582,16 +1089,25 @@ function Dashboard() {
                 <button
                   title="ویرایش"
                   disabled={j.completed || !!j.armed || j.busy || !!j.lock}
-                  onClick={() => {
+                  onClick={async () => {
                     warn("");
+                    const info = await api.call("edit", { id: j.id });
+                    if (typeof info?.user !== "string") {
+                      warn(info?.error || "خواندن حساب ممکن نشد");
+                      return;
+                    }
                     form({
+                      ...empty,
+                      make: j.make || "",
+                      car: j.car || "",
+                      saved: info.saved,
                       id: j.id,
                       name: j.name,
                       group: j.group || "",
                       qty: j.qty,
                       model: j.model,
                       size: j.size,
-                      user: "",
+                      user: info.user,
                       code: "",
                     });
                   }}
@@ -662,6 +1178,7 @@ function Dashboard() {
                   ids: arm?.map((j) => j.id),
                   time: startTime,
                   minutes,
+                  autoGateway,
                   allowed: true,
                 });
             }}
@@ -674,51 +1191,7 @@ function Dashboard() {
             </h2>
             {edit ? (
               <>
-                {[
-                  ["name", "نام و نام خانوادگی", "مثلاً حساب اول"],
-                  [
-                    "user",
-                    "نام کاربری • کد ملی",
-                    edit.id ? "خالی برای حفظ شناسه قبلی" : "کد ملی ده رقمی",
-                  ],
-                  [
-                    "code",
-                    "کد ورود روزانه",
-                    "در صورت داشتن نشست معتبر اختیاری است",
-                  ],
-                  [
-                    "model",
-                    "مدل اختیاری • خالی برای اولین مدل موجود در این سایز",
-                    "KB77",
-                  ],
-                  ["size", "سایز دقیق تایر", "205/60R15"],
-                ].map(([key, title, placeholder]) => (
-                  <label key={key}>
-                    {title}
-                    <input
-                      required={
-                        key !== "model" &&
-                        key !== "code" &&
-                        (key !== "user" || !edit.id)
-                      }
-                      autoComplete="off"
-                      type={key === "code" ? "password" : "text"}
-                      maxLength={
-                        key === "user"
-                          ? 10
-                          : key === "code"
-                            ? 128
-                            : key === "name"
-                              ? 40
-                              : 70
-                      }
-                      dir={key === "name" ? "rtl" : "ltr"}
-                      placeholder={placeholder}
-                      value={edit[key as keyof typeof empty]}
-                      onChange={(e) => form({ ...edit, [key]: e.target.value })}
-                    />
-                  </label>
-                ))}
+                <AccountFields value={edit} change={form} />
                 <label>
                   گروه • اختیاری
                   <input
@@ -749,7 +1222,8 @@ function Dashboard() {
                   </select>
                 </label>
                 <p>
-                  کد روزانه فقط در حافظه برنامه تا زمان استفاده نگهداری می‌شود.
+                  ملاک خرید سایز و مدل تایر است. خودرو فقط پیشنهادهای سایز را
+                  محدود می‌کند.
                   {mobile
                     ? "کد ملی با کلید دستگاه محافظت می‌شود. هنگام پایش برنامه را باز نگه دارید."
                     : "کد ملی و نشست روی ویندوز رمزگذاری می‌شوند."}
@@ -824,6 +1298,18 @@ function Dashboard() {
                     <ScanSearch />
                     فقط آزمایش ورود و تطبیق
                   </button>
+                )}
+                {!mobile && (
+                  <label className="agree">
+                    <input
+                      type="checkbox"
+                      checked={autoGateway}
+                      onChange={(e) => changeGateway(e.target.checked)}
+                    />
+                    پس از تأیید سبد، درگاه را با اولویت اقتصاد نوین باز کن. در
+                    صورت فعال بودن ارسال خودکار تلگرام، لینک ارسال می‌شود.
+                    پرداخت دستی است.
+                  </label>
                 )}
                 <label className="agree">
                   <input type="checkbox" required />
