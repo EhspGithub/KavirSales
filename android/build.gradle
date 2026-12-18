@@ -31,7 +31,7 @@ tasks.register('loginAsset',Copy) {
  filter { line -> line.replace('module.exports = ', '') }
 }
 tasks.register('dashboard', Sync) {
- from('../out') { include 'index.html','ui.js','ui.css','*.woff','*.woff2' }
+ from('../out') { include 'kavir.png','index.html','ui.js','ui.css','*.woff','*.woff2' }
  into('generated/ui/dashboard')
  doFirst { if (!file('../out/ui.js').exists()) throw new GradleException('Run npm run build first') }
 }

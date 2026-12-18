@@ -37,6 +37,7 @@ public class DashboardTest {
         try(ActivityScenario<Main> a=ActivityScenario.launch(Main.class)){
             waitFor(a,"!!window.KavirMobile && !!document.querySelector('.intro')");
             waitFor(a,"document.documentElement.scrollWidth <= innerWidth+1");
+            waitFor(a,"document.querySelector('.brand img')?.naturalWidth===128");
             evaluate(a,"document.querySelector('header button').click()");
             waitFor(a,"!!document.querySelector('header input[type=password]') && !document.querySelector('header h2 button').disabled");
             evaluate(a,"document.querySelector('header h2 button').click()");

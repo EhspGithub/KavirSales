@@ -13,8 +13,8 @@ function monitorFixture() {
       contents:
         source +
         `
- db={prepare:()=>({run(){}}),exec(){}} as any;
- module.exports={monitor,active,init};
+ db={prepare:()=>({run(){},get(id){return {login:Buffer.from("000000000"+id)}}}),exec(){}} as any;
+ module.exports={monitor,active,init,jobs,command,tg,currentPayment};
  `,
       loader: "ts",
       resolveDir: require("node:path").resolve("src"),
@@ -32,6 +32,10 @@ function monitorFixture() {
   }
   const mod = { exports: {} };
   const electron = {
+    safeStorage: {
+      encryptString: (s) => Buffer.from(s),
+      decryptString: (b) => b.toString(),
+    },
     app: { requestSingleInstanceLock: () => false, quit() {}, on() {} },
   };
   new Function("require", "module", "Date", code)(
@@ -131,4 +135,76 @@ test("07:59:50 early cart, no premature refresh, release and cooldown", async ()
   } finally {
     await b.close();
   }
+});
+
+test("two accounts reach the correct gateway once, isolate Telegram payloads and invalidate expired links", async (t) => {
+  const b = await chromium.launch({ channel: "chrome" });
+  t.after(() => b.close());
+  const m = monitorFixture();
+  const now = Date.now();
+  m.at(now);
+  const visits = [],
+    sent = [];
+  m.tg.send = async (link, order) => {
+    sent.push({ link, ...order });
+    return true;
+  };
+  const run = async (id) => {
+    const p = await b.newPage();
+    const ref = "https://pec.shaparak.ir/checkout?ref=12345678901234" + id;
+    const name = "Account " + id;
+    const size = id === "1" ? "165/65R13" : "185/65R15";
+    const j = {
+      ...m.init({ id, name, size, model: "", qty: 2 }),
+      page: p,
+      autoGateway: true,
+      armed: "scheduled",
+      ready: true,
+      start: now,
+      end: now + 60000,
+    };
+    m.jobs.set(id, j);
+    await p.route("**/*", (route) => {
+      const url = route.request().url();
+      const html = (body) =>
+        route.fulfill({ contentType: "text/html; charset=utf-8", body });
+      if (url === listing)
+        return html(
+          `<article><h3>Smart KB26</h3>${size}<button onclick="location.href='/esale/payment'">خرید</button></article><article><h3>Elegance KB12</h3>${size}<button onclick="location.href='/wrong'">خرید</button></article>`,
+        );
+      if (url === checkout)
+        return html(
+          `<div>کد ملی: 000000000${id}</div><div>سبد خرید</div><h3>Smart KB26</h3>${size}<div role="group" aria-label="تعداد تایر"><span role="status" id="qty">۱</span><button onclick="document.getElementById('qty').innerText='۲'">+</button></div><div role="radiogroup" aria-label="انتخاب درگاه پرداخت"><label><input type=radio checked>اقتصاد نوین</label></div><button onclick="location.href='${ref}'">تایید و پرداخت</button>`,
+        );
+      if (url === ref) {
+        visits.push(id);
+        return html("<input>");
+      }
+      return route.abort();
+    });
+    await p.goto(listing);
+    await m.monitor(j);
+    assert.match(j.lock, /در سبد • ۲ حلقه • Smart KB26/);
+    assert.equal((await m.command("paymentLink", { id })).link, ref);
+    assert.equal((await m.command("payment", { id })).link, ref);
+    assert.ok(
+      (await m.command("sendPayment", { id, key: m.currentPayment(id).key }))
+        .error,
+    );
+    assert.equal(
+      sent.filter(
+        (s) =>
+          s.link === ref && s.name === name && s.size === size && s.qty === 2,
+      ).length,
+      1,
+    );
+    return p;
+  };
+  const [p] = await Promise.all(["1", "2"].map(run));
+  assert.deepEqual(visits.sort(), ["1", "2"]);
+  assert.equal(sent.length, 2);
+  await p.goto("about:blank");
+  assert.deepEqual(await m.command("paymentLink", { id: "1" }), {});
+  m.at(now + 600001);
+  assert.deepEqual(await m.command("paymentLink", { id: "2" }), {});
 });

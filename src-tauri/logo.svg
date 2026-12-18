@@ -1,1 +1,29 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#10343d"/><circle cx="256" cy="256" r="177" fill="none" stroke="#52dec0" stroke-width="46" stroke-dasharray="48 12"/><circle cx="256" cy="256" r="122" fill="none" stroke="#fff" stroke-width="14"/><path d="M206 189v134m104-134-76 67 76 67" stroke="#fff" stroke-width="31" stroke-linecap="round" fill="none"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>KavirSales</title>
+  <defs>
+    <linearGradient id="bg" x2="0.85" y2="1"><stop stop-color="#104855"/><stop offset="1" stop-color="#06252f"/></linearGradient>
+    <linearGradient id="tread" x2="0.25" y2="1"><stop stop-color="#7fffe0"/><stop offset="1" stop-color="#13c5a0"/></linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="114" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="189" fill="url(#tread)"/>
+  <circle cx="256" cy="256" r="123" fill="#082f39"/>
+  <g fill="#09343e">
+    <path transform="rotate(0 256 256)" d="M239 61h21l17 30-13 25-9-26Z"/>
+    <path transform="rotate(22.5 256 256)" d="M239 61h21l17 30-13 25-9-26Z"/>
+    <path transform="rotate(45 256 256)" d="M239 61h21l17 30-13 25-9-26Z"/>
+    <path transform="rotate(67.5 256 256)" d="M239 61h21l17 30-13 25-9-26Z"/>
+    <path transform="rotate(90 256 256)" d="M239 61h21l17 30-13 25-9-26Z"/>
+    <path transform="rotate(112.5 256 256)" d="M239 61h21l17 30-13 25-9-26Z"/>
+    <path transform="rotate(135 256 256)" d="M239 61h21l17 30-13 25-9-26Z"/>
+    <path transform="rotate(157.5 256 256)" d="M239 61h21l17 30-13 25-9-26Z"/>
+    <path transform="rotate(180 256 256)" d="M239 61h21l17 30-13 25-9-26Z"/>
+    <path transform="rotate(202.5 256 256)" d="M239 61h21l17 30-13 25-9-26Z"/>
+    <path transform="rotate(225 256 256)" d="M239 61h21l17 30-13 25-9-26Z"/>
+    <path transform="rotate(247.5 256 256)" d="M239 61h21l17 30-13 25-9-26Z"/>
+    <path transform="rotate(270 256 256)" d="M239 61h21l17 30-13 25-9-26Z"/>
+    <path transform="rotate(292.5 256 256)" d="M239 61h21l17 30-13 25-9-26Z"/>
+    <path transform="rotate(315 256 256)" d="M239 61h21l17 30-13 25-9-26Z"/>
+    <path transform="rotate(337.5 256 256)" d="M239 61h21l17 30-13 25-9-26Z"/>
+  </g>
+  <path d="M185 259l48 48 97-106" fill="none" stroke="#fff" stroke-width="39" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

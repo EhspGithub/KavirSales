@@ -4,7 +4,6 @@ import { readOrders } from "./excel";
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  Disc3,
   Plus,
   Clock3,
   ShoppingCart,
@@ -729,7 +728,7 @@ function Dashboard() {
     return (
       <main>
         <article className="empty">
-          <Disc3 size={48} />
+          <img width="48" height="48" src="kavir.png" alt="" />
           <h2>اتصال به کویر</h2>
           <p>
             برنامه ویندوز را باز نگه دارید و درخواست اتصال را در همان برنامه
@@ -791,7 +790,8 @@ function Dashboard() {
       <header>
         <TelegramSettings />
         <div className="brand">
-          <Disc3 size={35} /> کویر <small>دستیار خرید تایر</small>
+          <img width="35" height="35" src="kavir.png" alt="" /> کویر{" "}
+          <small>دستیار خرید تایر</small>
           <b className="version" dir="ltr">
             v{__VERSION__}
           </b>
@@ -979,7 +979,7 @@ function Dashboard() {
       <article>
         {!jobs.length ? (
           <div className="empty">
-            <Disc3 size={48} />
+            <img width="48" height="48" src="kavir.png" alt="" />
             <h2>اولین سفارش را تعریف کنید</h2>
             <p>
               برای هر حساب، نام و نام خانوادگی، کد ملی، کد روزانه، طرح گل و سایز

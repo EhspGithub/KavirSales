@@ -1,7 +1,7 @@
 (function gateway(step, index, user, verified) {
   if (
     location.origin !== "https://kavirtire.ir" ||
-    location.pathname !== "/esale/payment"
+    location.pathname.replace(/\/$/,"") !== "/esale/payment"
   )
     return "outside";
   const norm = (s) =>

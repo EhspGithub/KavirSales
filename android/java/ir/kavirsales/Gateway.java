@@ -30,7 +30,7 @@ final class Gateway {
         if(busy||order.armed||order.completed||!order.locked())return;
         if(valid()){order.show();return;}
         error=delivery=link=key="";sent=false;
-        if(order.web==null||qty<=0||order.qty>0&&order.qty!=qty||!CHECKOUT.equals(order.web.getUrl())){
+        if(order.web==null||qty<=0||order.qty>0&&order.qty!=qty||!Main.at(order.web.getUrl(),CHECKOUT)){
             fail("صفحه خرید و تعداد را در مرورگر همان حساب بررسی کنید");return;
         }
         busy=true;
@@ -56,7 +56,7 @@ final class Gateway {
                 if(shareable(link))send(false);
             });return;
         }
-        if(!CHECKOUT.equals(url)||mode.equals("stable")){later(id,index,"wait",200);return;}
+        if(!Main.at(url,CHECKOUT)||mode.equals("stable")){later(id,index,"wait",200);return;}
         String verify=mode.equals("wait")?"true":app.cart+"({model:"+JSONObject.quote(model)+",size:"+JSONObject.quote(order.size)+",qty:0,previous:0})==='done"+qty+"'";
         order.web.evaluateJavascript(app.gatewayScript+"("+JSONObject.quote(mode)+","+index+","+JSONObject.quote(order.user)+","+verify+")",raw->{
             if(id!=generation)return;

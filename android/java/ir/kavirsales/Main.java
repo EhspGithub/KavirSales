@@ -29,6 +29,7 @@ final Telegram telegram=new Telegram();
     super.onDestroy();
 }
     long nextRefresh;
+    static boolean at(String url,String expected){return url!=null&&url.split("[?#]",2)[0].replaceFirst("/$","").equals(expected);}
     static long watchDelay(long now,long start) {
         return Math.max(0,start-10000L-now);
     }
@@ -252,7 +253,7 @@ if(o!=null&&!o.completed&&!o.locked()&&action.equals("edit"))return new JSONObje
 .put("gatewayError",gateway.error).put("delivery",gateway.delivery)
 .put("sent",gateway.sent).put("paymentKey",gateway.valid()?gateway.key:"")
 .put("payment",gateway.valid()?(Gateway.shareable(gateway.link)?"link":"tab"):"").put("configured",!user.isEmpty()).put("hasCode",hasCode()).put("make",prefs.getString("make","")).put("car",prefs.getString("car",""))
-                .put("last",last).put("start",start).put("end",end).put("opened",web!=null).put("online",web!=null&&listing.equals(web.getUrl()))
+                .put("last",last).put("start",start).put("end",end).put("opened",web!=null).put("online",web!=null&&at(web.getUrl(),listing))
                 .put("lock",locked()?prefs.getString("result","سبد را بررسی کنید"):"");
         }
         boolean armed,waiting,sawLock,loading,prepared,started;
@@ -281,7 +282,7 @@ if(o!=null&&!o.completed&&!o.locked()&&action.equals("edit"))return new JSONObje
                 public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest r){return !"https".equals(r.getUrl().getScheme());}
                 public void onPageStarted(WebView w,String url,android.graphics.Bitmap icon){
                     loading=true;
-                    if(armed&&prepared&&!locked()&&!listing.equals(url))stop("صفحه تغییر کرد. سبد را بررسی کنید");
+                    if(armed&&prepared&&!locked()&&!at(url,listing))stop("صفحه تغییر کرد. سبد را بررسی کنید");
                 }
                 public void onPageFinished(WebView w,String url){loading=false;}
                 public void onReceivedError(WebView w,WebResourceRequest r,WebResourceError e){
@@ -316,7 +317,7 @@ if(armed&&response.getStatusCode()==429)for(Order o:orders)if(o.armed)o.stop("م
         }
         void begin(long from,long to){
             if(completed||armed||locked())return;
-            attempt=0;target=model;stock="";start=from;end=to;armed=true;prepared=false;started=false;
+            waiting=false;sawLock=false;attempt=0;target=model;stock="";start=from;end=to;armed=true;prepared=false;started=false;
             done=new JSONArray();
             args="("+JSONObject.quote(model)+","+JSONObject.quote(size)+",";
             root.setKeepScreenOn(true);status.setText(summary()+" • در صف ورود");
@@ -326,15 +327,15 @@ if(armed&&response.getStatusCode()==429)for(Order o:orders)if(o.armed)o.stop("م
             if(!armed||generation!=id)return;
             long now=System.currentTimeMillis();
             if(now>=end){stop("پایان پایش");return;}
-            if(now<start-120000||loading){web.postDelayed(()->prepare(id),500);return;}
+            if(now<start-120000||loading){web.postDelayed(()->prepare(id),loading?80:Math.min(500,start-120000-now));return;}
             if(!started){
                 started=true;loading=true;
                 web.loadUrl("https://kavirtire.ir/esale/login");
-                web.postDelayed(()->prepare(id),300);return;
+                web.postDelayed(()->prepare(id),100);return;
             }
             String url=web.getUrl();
             if(url==null||!url.startsWith("https://kavirtire.ir/esale")){stop("صفحه ورود را بررسی کنید");return;}
-            boolean verify=url.split("[?#]")[0].equals("https://kavirtire.ir/esale/verification");
+            boolean verify=at(url,"https://kavirtire.ir/esale/verification");
             if(verify&&!done.toString().contains("password"))code=daily();
             String input="({user:"+JSONObject.quote(user)+",pass:"+JSONObject.quote(verify?code:"")+",done:"+done+"})";
             if(verify)code="";
@@ -347,13 +348,13 @@ if(armed&&response.getStatusCode()==429)for(Order o:orders)if(o.armed)o.stop("م
                 if(value.matches("wrong|identity|basket|outside")){stop("هویت یا سبد حساب را بررسی کنید");return;}
                 if(value.matches("user|password|navigate.*")){done.put(value);status.setText(summary()+" • در حال ورود");}
                 else if(value.equals("manual")||value.equals("wait"))status.setText(summary()+" • اگر ورود کامل نشد، نمایش را بزنید");
-                web.postDelayed(()->prepare(id),300);
+                web.postDelayed(()->prepare(id),100);
             });
         }
     void verifyCart(int id,int prev,long deadline){
         if(!armed||id!=generation)return;
         if(System.currentTimeMillis()>deadline){stop("تعداد تأیید نشد • سبد را بررسی کنید");return;}
-        if(!loading&&listing.equals(web.getUrl())){
+        if(!loading&&at(web.getUrl(),listing)){
             web.evaluateJavascript(outcome+"(false)",raw->{
                 if(!armed||id!=generation)return;
                 boolean temporary="\"retry\"".equals(raw);
@@ -361,19 +362,19 @@ if(armed&&response.getStatusCode()==429)for(Order o:orders)if(o.armed)o.stop("م
                     record("افزودن ناموفق • بررسی برای تلاش "+(attempt+1));
                     web.postDelayed(()->{
                         if(!armed||id!=generation)return;
-                        if(listing.equals(web.getUrl())){args="("+JSONObject.quote(model)+","+JSONObject.quote(size)+",";step(id,"retry");}
+                        if(at(web.getUrl(),listing)){args="("+JSONObject.quote(model)+","+JSONObject.quote(size)+",";step(id,"retry");}
                         else verifyCart(id,prev,deadline);
                     },Math.min(10000L,(temporary?2500L:1000L)<<Math.min(4,attempt-1)));
                 }else if("\"blocked\"".equals(raw))stop("سبد را دستی بررسی کنید");
                 else web.postDelayed(()->verifyCart(id,prev,deadline),150);
             });return;
         }
-        if(loading||!"https://kavirtire.ir/esale/payment".equals(web.getUrl())){web.postDelayed(()->verifyCart(id,prev,deadline),250);return;}
+        if(loading||!at(web.getUrl(),Gateway.CHECKOUT)){web.postDelayed(()->verifyCart(id,prev,deadline),250);return;}
         String param="({model:"+JSONObject.quote(target)+",size:"+JSONObject.quote(size)+",qty:"+qty+",previous:"+prev+"})";
         web.evaluateJavascript(cart+param,raw->{
             if(!armed||id!=generation)return;
             String value=raw==null?"":raw.replace("\"","");
-            if(value.matches("done[0-9]+")){
+            if(value.matches("done[1-9][0-9]?")){
  gateway.qty=Integer.parseInt(value.substring(4));gateway.model=target;
  stop("در سبد • "+value.substring(4)+" حلقه • "+target+" • پرداخت دستی");
  if(gateway.auto)gateway.start();
@@ -389,7 +390,7 @@ if(armed&&response.getStatusCode()==429)for(Order o:orders)if(o.armed)o.stop("م
         if(!armed||generation!=id)return;
         long now=System.currentTimeMillis();
         if(now>=end){stop("پایان پایش");return;}
-        if(!listing.equals(web.getUrl())){stop("صفحه انتخاب محصول را باز کنید");return;}
+        if(!at(web.getUrl(),listing)){stop("صفحه انتخاب محصول را باز کنید");return;}
         long delay=watchDelay(now,start);
         if(delay>0&&!mode.equals("check")){
             web.postDelayed(()->step(id,"poll"),Math.min(1000,delay));return;
@@ -425,6 +426,7 @@ if(armed&&response.getStatusCode()==429)for(Order o:orders)if(o.armed)o.stop("م
                 case "sent":show();verifyCart(id,0,System.currentTimeMillis()+18000);return;
                 case "refresh":waiting=true;sawLock=false;status.setText("بروزرسانی ارسال شد");break;
                 case "wait":sawLock=true;status.setText(summary()+" • "+stock+" • انتظار برای سایت");recordStatus();break;
+                case "free":sawLock=true;
                 case "open":
                     if(canRefresh(System.currentTimeMillis(),start,end)&&(!waiting||sawLock)&&System.currentTimeMillis()>=nextRefresh){nextRefresh=System.currentTimeMillis()+1000;step(id,"refresh");return;}
                     status.setText(summary()+" • "+stock+" • ادامه پایش");recordStatus();break;

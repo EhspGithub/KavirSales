@@ -41,4 +41,29 @@ for (const pkg of [
       folder + "/" + pkg.split("/").pop() + "-LICENSE.txt",
     );
 }
-console.log(path.resolve(folder, "KavirSales.exe"));
+async function stampIcon() {
+  const { NtExecutable, NtExecutableResource, Resource, Data } =
+    await import("resedit");
+  const file = folder + "/KavirSales.exe";
+  const exe = NtExecutable.from(fs.readFileSync(file), { ignoreCert: true });
+  const res = NtExecutableResource.from(exe);
+  const icons = Data.IconFile.from(fs.readFileSync("src/kavir.ico")).icons.map(
+    (i) => i.data,
+  );
+  const groups = Resource.IconGroupEntry.fromEntries(res.entries);
+  if (!groups.length) throw Error("Missing executable icon group");
+  for (const group of groups)
+    Resource.IconGroupEntry.replaceIconsForResource(
+      res.entries,
+      group.id,
+      group.lang,
+      icons,
+    );
+  res.outputResource(exe);
+  fs.writeFileSync(file, Buffer.from(exe.generate()));
+  console.log(path.resolve(file));
+}
+stampIcon().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

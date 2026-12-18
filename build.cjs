@@ -19,3 +19,5 @@ buildSync({
   outfile: "out/ui.js",
 });
 fs.copyFileSync("src/index.html", "out/index.html");
+
+fs.copyFileSync("src/kavir.png","out/kavir.png");

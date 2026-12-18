@@ -30,6 +30,9 @@ test("loopback dashboard, authentication and cross-origin guard", async () => {
       timeout: 15000,
     });
     await p.goto(url);
+    await p.waitForFunction(
+      () => document.querySelector(".brand img")?.naturalWidth === 128,
+    );
     assert.equal((await (await got).json()).action, "state");
     await p.getByText("حساب جدید").click({ timeout: 15000 });
     assert.equal(

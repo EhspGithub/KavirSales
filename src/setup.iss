@@ -1,4 +1,5 @@
 [Setup]
+SetupIconFile=kavir.ico
 AppId=KavirSales
 AppName=KavirSales
 AppVersion={#Version}

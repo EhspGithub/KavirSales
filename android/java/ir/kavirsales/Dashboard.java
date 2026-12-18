@@ -52,8 +52,8 @@ final class Dashboard {
             public WebResourceResponse shouldInterceptRequest(WebView w,WebResourceRequest request){
                 Uri uri=request.getUrl();
                 String file=uri.getLastPathSegment();
-                if(file!=null&&uri.toString().equals(ORIGIN+"/"+file)&&file.matches("index[.]html|ui[.](css|js)|[a-zA-Z0-9._-]+[.]woff2?")){
-                    String mime=file.endsWith(".js")?"application/javascript":file.endsWith(".css")?"text/css":
+                if(file!=null&&uri.toString().equals(ORIGIN+"/"+file)&&file.matches("kavir[.]png|index[.]html|ui[.](css|js)|[a-zA-Z0-9._-]+[.]woff2?")){
+                    String mime=file.equals("kavir.png")?"image/png":file.endsWith(".js")?"application/javascript":file.endsWith(".css")?"text/css":
                         file.endsWith(".html")?"text/html":file.endsWith(".woff2")?"font/woff2":"font/woff";
                     try{return new WebResourceResponse(mime,mime.startsWith("font/")?null:"UTF-8",activity.getAssets().open("dashboard/"+file));}
                     catch(IOException ignored){}

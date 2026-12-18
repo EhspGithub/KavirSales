@@ -118,6 +118,51 @@ export async function refresh(p: Page) {
   if (!(await btn.isEnabled({ timeout: 1500 }))) return null;
   const indicator = p.locator("#availability-status");
   const previous = await indicator.innerText({ timeout: 1200 });
+  // A stock change can finish before the text clock ticks.
+  await btn.evaluate((button) => {
+    const w = window as any;
+    w.__kavirRefreshLocked = false;
+    w.__kavirRefresh?.disconnect();
+    w.__kavirRefreshDone = false;
+    const obs = (w.__kavirRefresh = new MutationObserver((records) => {
+      if (
+        records.some(
+          (r) =>
+            r.target === button &&
+            (r.attributeName === "disabled" ||
+              (r.attributeName === "aria-disabled" &&
+                (r.oldValue === "true" ||
+                  button.getAttribute("aria-disabled") === "true"))),
+        )
+      )
+        w.__kavirRefreshLocked = true;
+      if (
+        records.some(
+          (r) =>
+            (r.target instanceof Element
+              ? r.target
+              : r.target.parentElement
+            )?.closest("article,[role=article]") ||
+            [...r.addedNodes].some(
+              (n) =>
+                n instanceof Element && n.matches("article,[role=article]"),
+            ),
+        )
+      ) {
+        w.__kavirRefreshDone = true;
+        obs.disconnect();
+      }
+    }));
+    obs.observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeOldValue: true,
+      attributeFilter: ["disabled", "aria-disabled", "hidden"],
+    });
+    setTimeout(() => obs.disconnect(), 15000);
+  });
   const [resp] = await Promise.all([
     p.waitForResponse(
       (r) =>
@@ -133,7 +178,10 @@ export async function refresh(p: Page) {
   await p.waitForFunction(
     (old) => {
       const current = document.getElementById("availability-status")?.innerText;
-      return !!current && current !== old && current.includes("موجودی در ساعت");
+      return (
+        !!(window as any).__kavirRefreshDone ||
+        (!!current && current !== old && current.includes("موجودی در ساعت"))
+      );
     },
     previous,
     { timeout: 3500, polling: 50 },
@@ -157,7 +205,7 @@ export async function adjust(p: Page, choice: Choice, qty: number) {
     if (result.startsWith("step")) previous = Number(result.slice(4));
     else if (result.startsWith("done") || result.startsWith("limit"))
       return Number(result.replace(/\D/g, ""));
-    else if (result === "unknown") return null;
+    else if (result === "unknown" && previous) return null;
     await p.waitForTimeout(180);
   }
   return null;
@@ -356,6 +404,16 @@ async function attemptGateway(
     if (req.isNavigationRequest() && gatewayUrl(req.url()))
       navigations.add(req.url());
   };
+  const failedDocuments = new Set<string>();
+  const responseStatus = (r: import("playwright-core").Response) => {
+    if (
+      r.request().isNavigationRequest() &&
+      gatewayUrl(r.url()) &&
+      r.status() >= 400
+    )
+      failedDocuments.add(r.url().split("#")[0]);
+  };
+  context.on("response", responseStatus);
   context.on("request", track);
   try {
     if (!active() || !at(p, checkout)) throw Error("checkout");
@@ -407,6 +465,7 @@ async function attemptGateway(
         await tab.waitForLoadState("domcontentloaded", { timeout: 6000 });
         await tab.waitForTimeout(400);
         if (!active() || tab.isClosed() || tab.url() !== url) continue;
+        if (failedDocuments.has(url.split("#")[0])) throw Error("gateway");
         const bankText = await tab.locator("body").innerText({ timeout: 2000 });
         checkLimit(bankText);
         if (
@@ -477,6 +536,7 @@ async function attemptGateway(
     }
     throw Error("gateway");
   } finally {
+    context.off("response", responseStatus);
     context.off("request", track);
     if (at(p, checkout))
       await p

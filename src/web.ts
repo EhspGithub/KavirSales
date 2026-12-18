@@ -11,6 +11,7 @@ export function serve(
 ) {
   const key = randomBytes(32).toString("hex");
   const types: Record<string, string> = {
+    ".png": "image/png",
     ".html": "text/html; charset=utf-8",
     ".css": "text/css",
     ".js": "text/javascript",
@@ -19,7 +20,9 @@ export function serve(
   };
   const files = new Map(
     readdirSync(folder)
-      .filter((n) => /^(index\.html|ui\.(css|js)|[\w.-]+\.woff2?)$/.test(n))
+      .filter((n) =>
+        /^(kavir[.]png|index\.html|ui\.(css|js)|[\w.-]+\.woff2?)$/.test(n),
+      )
       .map((n) => [n === "index.html" ? "/" : "/" + n, n]),
   );
   let host = "",

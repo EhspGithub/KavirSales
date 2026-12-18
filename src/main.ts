@@ -390,6 +390,7 @@ async function command(action: string, x: any) {
       job.start = start;
       job.end = start + x.minutes * 60000;
       job.run++;
+      job.gate = undefined;
       job.ready = false;
       job.armed = new Date(start).toISOString();
       job.next = 0;
@@ -813,7 +814,10 @@ async function monitor(j: Job) {
         await command("payment", { id: j.id });
       }
     } else {
-      if (await refreshButton(p).isDisabled({ timeout: 800 }))
+      if (
+        (await refreshButton(p).isDisabled({ timeout: 800 })) ||
+        (await p.evaluate(() => !!(window as any).__kavirRefreshLocked))
+      )
         j.gate = "closed";
       j.phase =
         result.status +
@@ -901,6 +905,7 @@ else
       });
     const embedded = process.argv.includes("--tauri-engine");
     win = new BrowserWindow({
+      icon: path.join(__dirname, "kavir.png"),
       show: !embedded,
       width: 1210,
       height: 840,

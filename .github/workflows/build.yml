@@ -112,7 +112,7 @@ jobs:
           mkdir -p dist
           apk="dist/KavirSales-Android-Test-v$V.apk"
           cp android/build/outputs/apk/release/*.apk "$apk"
-          for file in index.html ui.js ui.css; do unzip -p "$apk" "assets/dashboard/$file" | cmp - "out/$file"; done
+          for file in index.html ui.js ui.css kavir.png; do unzip -p "$apk" "assets/dashboard/$file" | cmp - "out/$file"; done
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep "^package: " | grep -F "versionName='$V'"
       - uses: actions/upload-artifact@v4
@@ -121,13 +121,11 @@ jobs:
           path: dist/KavirSales-Android-Test-v${{ env.V }}.apk
           if-no-files-found: error
       - name: Enable emulator acceleration
-        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Verify dashboard on Android
-        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35

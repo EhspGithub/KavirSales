@@ -73,11 +73,35 @@
     return "ready";
   }
   if (mode === "refresh" && active(refresh)) {
+    window.__kavirRefreshObserver?.disconnect();
+    window.__kavirRefreshLocked = false;
+    const obs = (window.__kavirRefreshObserver = new MutationObserver(
+      (records) => {
+        if (
+          records.some(
+            (r) => r.attributeName === "disabled" || r.oldValue === "true",
+          ) ||
+          !active(refresh)
+        ) {
+          window.__kavirRefreshLocked = true;
+          obs.disconnect();
+        }
+      },
+    ));
+    obs.observe(refresh, {
+      attributes: true,
+      attributeOldValue: true,
+      attributeFilter: ["disabled", "aria-disabled"],
+    });
     refresh.click();
     return "refresh";
   }
   return (
-    (active(refresh) ? "open" : "wait") +
+    (active(refresh)
+      ? window.__kavirRefreshLocked
+        ? "free"
+        : "open"
+      : "wait") +
     (selected.innerText.includes("اتمام موجودی") ? "End" : "Empty")
   );
 });
